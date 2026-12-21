@@ -39,6 +39,11 @@ fn object(data: &DataObjectInfo, ctx: &mut Context) -> JsResult<JsValue> {
 
 pub(crate) fn all(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let items = snapshot(ctx)?;
+    array(&items, ctx)
+}
+
+/// `items` as `dataObjects` reads them: an array of Data objects, or null when there are none.
+pub(crate) fn array(items: &[DataObjectInfo], ctx: &mut Context) -> JsResult<JsValue> {
     if items.is_empty() {
         return Ok(JsValue::null());
     }

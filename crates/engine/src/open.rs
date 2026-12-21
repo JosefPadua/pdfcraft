@@ -228,8 +228,10 @@ impl Session {
                     let mut work = cos.clone();
                     let pages = info.pages.len();
                     let ran = guard(|| {
+                        let data_objects = crate::js::data_objects(&work).0;
                         let mut run = xfa::XfaRun {
                             page_count: pages,
+                            data_objects,
                             out: &mut script_output,
                             datasets: None,
                             ran_away: false,

@@ -136,6 +136,8 @@ impl Changes {
 /// What a run of the form's scripts shares with the edit around it.
 pub(crate) struct XfaRun<'a> {
     pub page_count: usize,
+    /// The document's embedded files, for `event.target.dataObjects`.
+    pub data_objects: std::sync::Arc<[pdfcraft_js::DataObjectInfo]>,
     pub out: &'a mut JsOutput,
     /// The datasets stream this edit already wrote, replaced in place by later writes.
     pub datasets: Option<pdfcraft_cos::ObjRef>,
@@ -623,6 +625,8 @@ struct Runner<'a, 'b> {
     /// `cached` as the scripts get it, made once and sent to each script until the live form
     /// changes in any way (a value too): the script engine reuses what it built from it.
     js_root: Option<Arc<XfaNode>>,
+    /// Every script object of the template, read the first time a script needs it.
+    object_index: Option<pdfcraft_xfa::ScriptObjectIndex>,
     /// The script engine for this event: one thread for all its scripts, each run in a fresh
     /// context on the form as it is then (`cached`, kept up to date in place for values and
     /// rebuilt when the structure changed).
@@ -671,6 +675,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             fields: None,
             cached: None,
             js_root: None,
+            object_index: None,
             session: None,
             changes: Changes::default(),
             numbered: HashSet::new(),
@@ -687,7 +692,13 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
+        let doc_info = XfaDoc {
+            file_name: String::new(),
+            page: 0,
+            page_count: self.run.page_count,
+            highlight: self.run.highlight,
+            data_objects: self.run.data_objects.clone(),
+        };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
         let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));
@@ -1212,7 +1223,19 @@ impl<'a, 'b> Runner<'a, 'b> {
                 r
             }
         };
+        // a JavaScript event may call the script objects of its subform and those above it by name
+        let objects = if ev.formcalc {
+            Vec::new()
+        } else {
+            let tpl = self.tpl;
+            let index = self.object_index.get_or_insert_with(|| pdfcraft_xfa::ScriptObjectIndex::of(tpl));
+            pdfcraft_xfa::script_objects_for(tpl, index, &ev.som)
+                .into_iter()
+                .map(|o| pdfcraft_js::xfa::ScriptObjectCode { name: o.name, som: o.som, text: o.text, bare: o.bare, unnamed: o.unnamed })
+                .collect()
+        };
         let script = Script {
+            objects,
             source: ev.script.clone(),
             formcalc: ev.formcalc,
             event,
