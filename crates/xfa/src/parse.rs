@@ -281,6 +281,13 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         para: parse_para(child(n, "para")),
         col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
         traversal: parse_traversal(child(n, "traversal")),
+        data_ref: child(n, "bind")
+            .filter(|b| b.attribute("match").is_some_and(|m| m.trim() == "dataRef"))
+            .and_then(|b| b.attribute("ref"))
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty()),
+        star_ordinal: 0,
+        follows_ref: false,
     }
 }
 
@@ -1074,6 +1081,8 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
         break_before_mode: break_mode("breakBefore", "before"),
         break_after_mode: break_mode("breakAfter", "after"),
+        unbound: child(n, "bind").and_then(|b| b.attribute("match")).is_some_and(|m| m.trim() == "none"),
+        adopted: Default::default(),
     }
 }
 
@@ -1410,8 +1419,11 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         embedded,
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
+        explicit_binds: false,
         cache: Default::default(),
     };
+    crate::data::mark_bindings(&mut tpl);
+    crate::data::number_star_refs(&mut tpl);
     let mut paths = std::collections::BTreeSet::new();
     let mut drawn = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
