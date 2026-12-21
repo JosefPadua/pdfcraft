@@ -651,7 +651,6 @@ fn last_highlight(requests: &[Request]) -> Option<bool> {
     })
 }
 
-/// The Info dictionary as `this.info` keys (lower-case).
 /// The document's embedded files as scripts read them (`dataObjects`), and whether their
 /// metadata was refused as too much for scripts.
 pub(crate) fn data_objects(cos: &pdfcraft_cos::Document) -> (std::sync::Arc<[pdfcraft_js::DataObjectInfo]>, bool) {
@@ -674,6 +673,7 @@ pub(crate) fn data_objects(cos: &pdfcraft_cos::Document) -> (std::sync::Arc<[pdf
     (list, refused)
 }
 
+/// The Info dictionary as `this.info` keys (lower-case).
 fn info(cos: &pdfcraft_cos::Document) -> Vec<(String, String)> {
     let Some(d) = cos.trailer().get(b"Info").map(|i| cos.resolve(i)).and_then(|i| i.as_dict().cloned()) else { return Vec::new() };
     d.iter()

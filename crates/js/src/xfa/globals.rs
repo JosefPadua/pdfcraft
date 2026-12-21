@@ -161,7 +161,6 @@ fn layout_page0(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsValue::from(host(ctx)?.borrow().doc.page as f64))
 }
 
-/// `xfa.layout.pageCount()` and `absPageCount()`: the document's page count.
 /// `event.target.dataObjects`: the document's embedded files (forms that list attachments find
 /// the one to open by its name here), or null when it has none.
 fn data_objects(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -169,6 +168,7 @@ fn data_objects(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     crate::data_objects::array(&items, ctx)
 }
 
+/// `xfa.layout.pageCount()` and `absPageCount()`: the document's page count.
 fn layout_page_count(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(host(ctx)?.borrow().doc.page_count as f64))
 }
