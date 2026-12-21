@@ -202,6 +202,49 @@ fn horizontally_scaled_text_is_written_with_tz_inside_its_own_graphics_state() {
     assert!(ops.lines().filter(|l| l.contains(" Tj ") && !l.contains(" Tz ")).all(|l| l.starts_with("BT ")), "{ops}");
 }
 
+/// Central European captions and draws (`č`, `ř`, `ů`, which WinAnsi lacks) are drawn from the
+/// bundled Inter face beside the standard font, as form fields draw them, instead of as `?`; the
+/// layout measures them as drawn. Text no bundled face has (Chinese) is still reported.
+#[test]
+fn letters_winansi_lacks_in_form_text_are_drawn_instead_of_question_marks() {
+    let xdp = |body: &str| {
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium stock="letter" short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="s" layout="tb">{body}</subform></subform></template></xdp:xdp>"#
+        )
+    };
+    let czech = r#"<draw w="7in" h="0.3in"><value><text>Odůvodnění místní příslušnosti</text></value><font typeface="Arial" size="10pt"/></draw>
+<field name="f" w="7in" h="0.3in"><ui><textEdit/></ui><caption reserve="1.5in"><value><text>Příjmení</text></value><font typeface="Arial" weight="bold"/></caption></field>"#;
+    let page_ops = |doc: &Document| {
+        let root = doc.get(doc.root().unwrap());
+        let pages = doc.resolve(root.as_dict().unwrap().get(b"Pages").unwrap());
+        let kid = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap()[0].clone();
+        let page = doc.resolve(&kid);
+        let contents = doc.resolve(page.as_dict().unwrap().get(b"Contents").unwrap());
+        let Object::Stream(c) = &*contents else { panic!("a content stream") };
+        String::from_utf8_lossy(&c.decoded().unwrap()).into_owned()
+    };
+    let undrawn = |warnings: &[String]| warnings.iter().find(|w| w.contains("standard fonts can't draw")).cloned();
+
+    let mut doc = Document::open(Arc::new(shell(&xdp(czech)))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    let ops = page_ops(&doc);
+    assert!(!ops.contains('?'), "no letter is written as ?: {ops}");
+    assert!(ops.contains("/PCLa"), "the letters WinAnsi lacks come from the bundled face: {ops}");
+    assert_eq!(undrawn(&report.warnings), None, "nothing is reported as undrawable: {:?}", report.warnings);
+
+    // The layout measures the letter that is drawn, an r with a caron, not the `?` it used to be.
+    let face = crate::text::Face::of(&Font { typeface: "Arial".into(), ..Font::default() });
+    let (r, caron, question) = (face.width("r"), face.width("ř"), face.width("?"));
+    assert!((caron - r).abs() < (question - r).abs(), "ř ({caron}) measures like r ({r}), not like ? ({question})");
+
+    let mut doc = Document::open(Arc::new(shell(&xdp(r#"<draw w="7in" h="0.3in"><value><text>Příjmení 中</text></value></draw>"#)))).unwrap();
+    let report = render_into(&mut doc).unwrap();
+    let warning = undrawn(&report.warnings).expect("Chinese, which no bundled face draws, is reported");
+    assert!(warning.contains("U+4E2D"), "the first undrawable character is the Chinese one, not ř: {warning}");
+}
+
 /// The sample template parses without warnings into what the layout uses: its page areas,
 /// page-number draws, rich-text title, field font, caption and widget border, check box,
 /// date field, radio group, table columns and page break all come through.
