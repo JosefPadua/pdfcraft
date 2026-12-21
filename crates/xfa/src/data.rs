@@ -41,8 +41,10 @@ pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_fi
 pub use passwords::{clear_password_values, has_password_values};
 #[cfg(test)]
 pub(crate) use path::{ADOPTED_LOOKS, DATA_PATHS};
+pub(crate) use path::{
+    absent_in_data, data_instances, fields_with_ids, fields_with_som, mark_bindings, number_star_refs, template_field, template_object,
+};
 pub use path::{binds_elsewhere, data_path, parse_datasets, same_template_object, som_to_path};
-pub(crate) use path::{data_instances, fields_with_ids, fields_with_som, mark_bindings, number_star_refs, template_field, template_object};
 pub(crate) use times::{canonical_to_pattern, is_time_field, pattern_to_canonical, time_letters, time_pattern, time_pattern_is_ambiguous};
 pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, radio_state_for_item, read_values, read_values_with};
 #[cfg(test)]

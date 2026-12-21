@@ -169,8 +169,13 @@ fn bind(out: &mut DataPath, name: String, index: usize, data_ref: Option<(&str, 
 /// root subform's name, which names the record's data group), `$data.a.b`, `$.a.b` or `a.b`
 /// (relative to the parent), each segment with an optional `[n]`, or `[*]`, which takes the
 /// instance `star`: the object's `star_ordinal` plus its own instance number when it is a
-/// repeating subform. Anything else (another DOM such as `$form`, `..`, signed indexes,
-/// predicates, functions) is `None`.
+/// repeating subform. A `[*]` the reference goes on past, on a node the parent's data path
+/// already passes through, is that node: `$record.list.item[*].contact` inside the container
+/// bound to `list.item[2]` names `list.item[2].contact`, the only instance of the `*` not bound
+/// to another container there, however many objects use the reference in other branches of the
+/// container (alternatives such as a person's or a company's details, of which the data holds
+/// one). Anything else (another DOM such as `$form`, `..`, signed indexes, predicates,
+/// functions) is `None`.
 fn resolve_ref(r: &str, parent: &DataPath, record: Option<&DataPath>, star: usize) -> Option<DataPath> {
     let r = r.trim();
     let after = |prefix: &str| r.strip_prefix(prefix).filter(|rest| rest.is_empty() || rest.starts_with('.'));
@@ -189,10 +194,16 @@ fn resolve_ref(r: &str, parent: &DataPath, record: Option<&DataPath>, star: usiz
     if rest.is_empty() {
         return Some(path);
     }
-    for seg in rest.split('.') {
+    let segments: Vec<&str> = rest.split('.').collect();
+    let last = segments.len().saturating_sub(1);
+    for (i, seg) in segments.into_iter().enumerate() {
         let (name, idx) = match seg.trim().split_once('[') {
             Some((n, idx)) => match idx.strip_suffix(']')?.trim() {
-                "*" => (n.trim(), star),
+                "*" => {
+                    let depth = path.len();
+                    let in_scope = parent.get(depth).filter(|(p, _)| i < last && p == n.trim() && parent.get(..depth) == Some(&path[..]));
+                    (n.trim(), in_scope.map_or(star, |(_, k)| *k))
+                }
                 idx if !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()) => (n.trim(), idx.parse::<usize>().ok()?),
                 // A signed index (`[+1]`, `[-1]`) is relative to the object's own: not followed.
                 _ => return None,
@@ -242,6 +253,36 @@ pub(crate) fn data_instances(tpl: &Template, data: &DataNode, sf: &Subform, pare
         let first = data_path(tpl, &som).last().map_or(0, |(_, index)| *index);
         data.count(&parent, name).saturating_sub(first)
     })
+}
+
+/// Whether the optional subform `sf` (`occur min="0"`) under the container at `parent_som` has
+/// no instance because a filled-in record leaves it out: it binds by an explicit reference
+/// without a `[*]` to one node, the data scope it sits in holds data, and that node isn't there.
+/// A merge with data makes no instance of such a subform (XFA 3.3, "Repeating Elements using
+/// Occurrence Limits": no fewer than `min`, here none), which is how a form shows only the
+/// alternative its data holds (a person's details or a company's) and only the sections that
+/// were filled in. A scope with no value in it (a blank form, whose data may hold empty
+/// elements for every section, or a new row) keeps the one instance
+/// [`crate::layout::instance_count`] gives it, to be filled in.
+pub(crate) fn absent_in_data(tpl: &Template, data: &DataNode, sf: &Subform, parent_som: &str) -> bool {
+    /// Whether `n` or a node under it holds a value, looking at no more than `budget` nodes.
+    fn holds_value(n: &DataNode, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        !n.text.trim().is_empty() || n.children.iter().any(|c| holds_value(c, budget))
+    }
+    if sf.occur.min != 0 || !sf.common.follows_ref {
+        return false;
+    }
+    let Some(r) = sf.common.data_ref.as_deref().filter(|r| !r.split('.').any(is_star_segment)) else { return false };
+    let parent = data_path(tpl, parent_som);
+    if parent.is_empty() || !data.get(&parent).is_some_and(|scope| holds_value(scope, &mut 100_000)) {
+        return false;
+    }
+    let record = record_path(tpl);
+    resolve_ref(r, &parent, record.as_ref(), sf.common.star_ordinal).is_some_and(|path| data.get(&path).is_none())
 }
 
 /// Number the objects whose reference has a `[*]` ([`Common::star_ordinal`]): each counts the

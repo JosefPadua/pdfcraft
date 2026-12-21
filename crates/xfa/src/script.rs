@@ -383,8 +383,7 @@ impl Walker<'_> {
             let sib = sibs.at(i);
             match n {
                 Node::Subform(sf) => {
-                    let from_data = self.data.map_or(0, |d| crate::data::data_instances(self.tpl, d, sf, parent_som, sib));
-                    let instances = crate::layout::instance_count(&sf.occur, from_data);
+                    let instances = crate::layout::subform_instances(self.tpl, self.data, sf, parent_som, sib);
                     for k in 0..instances {
                         // The first instance was counted above.
                         if k > 0 && !self.take() {
