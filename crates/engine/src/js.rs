@@ -573,22 +573,7 @@ impl JsRunner {
         let pages = pdfcraft_model::pages(cos);
         // The page templates a script can show or add a page from (#1429).
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
-        let data_objects = pdfcraft_organize::attachment_metadata(cos);
-        let data_objects_refused = data_objects.is_none();
-        let date = |value: Option<String>| value.as_deref().and_then(pdfcraft_sign::der::time_from_pdf).map(|date| date.unix());
-        let data_objects = data_objects
-            .unwrap_or_default()
-            .into_iter()
-            .map(|data| pdfcraft_js::DataObjectInfo {
-                name: data.name,
-                path: data.path,
-                description: data.description,
-                mime_type: data.mime_type,
-                size: data.size,
-                creation_date: date(data.creation_date),
-                mod_date: date(data.mod_date),
-            })
-            .collect();
+        let (data_objects, data_objects_refused) = data_objects(cos);
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
             num_pages: pages.len(),
@@ -664,6 +649,28 @@ fn last_highlight(requests: &[Request]) -> Option<bool> {
         Request::Highlight(on) => Some(*on),
         _ => None,
     })
+}
+
+/// The document's embedded files as scripts read them (`dataObjects`), and whether their
+/// metadata was refused as too much for scripts.
+pub(crate) fn data_objects(cos: &pdfcraft_cos::Document) -> (std::sync::Arc<[pdfcraft_js::DataObjectInfo]>, bool) {
+    let data_objects = pdfcraft_organize::attachment_metadata(cos);
+    let refused = data_objects.is_none();
+    let date = |value: Option<String>| value.as_deref().and_then(pdfcraft_sign::der::time_from_pdf).map(|date| date.unix());
+    let list = data_objects
+        .unwrap_or_default()
+        .into_iter()
+        .map(|data| pdfcraft_js::DataObjectInfo {
+            name: data.name,
+            path: data.path,
+            description: data.description,
+            mime_type: data.mime_type,
+            size: data.size,
+            creation_date: date(data.creation_date),
+            mod_date: date(data.mod_date),
+        })
+        .collect();
+    (list, refused)
 }
 
 /// The Info dictionary as `this.info` keys (lower-case).

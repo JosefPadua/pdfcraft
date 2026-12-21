@@ -409,6 +409,7 @@ impl Session {
                 let highlight = cx.highlight();
                 let mut run = xfa::XfaRun {
                     page_count: cx.pages,
+                    data_objects: crate::js::data_objects(&next).0,
                     out: &mut cx.xfa_out,
                     datasets: cx.xfa_datasets,
                     ran_away: false,
@@ -972,6 +973,7 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
     let page_count = pdfcraft_organize::page_count(next).unwrap_or(cx.pages);
     let mut run = xfa::XfaRun {
         page_count,
+        data_objects: crate::js::data_objects(next).0,
         out: &mut cx.xfa_out,
         datasets: cx.xfa_datasets,
         ran_away: false,

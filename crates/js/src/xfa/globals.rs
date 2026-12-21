@@ -161,6 +161,13 @@ fn layout_page0(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     Ok(JsValue::from(host(ctx)?.borrow().doc.page as f64))
 }
 
+/// `event.target.dataObjects`: the document's embedded files (forms that list attachments find
+/// the one to open by its name here), or null when it has none.
+fn data_objects(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let items = host(ctx)?.borrow().doc.data_objects.clone();
+    crate::data_objects::array(&items, ctx)
+}
+
 /// `xfa.layout.pageCount()` and `absPageCount()`: the document's page count.
 fn layout_page_count(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(host(ctx)?.borrow().doc.page_count as f64))
@@ -263,9 +270,11 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     // document's `numPages` reads the count `xfa.layout.pageCount()` gives, through the same
     // function.
     let page_count = function(ctx, NativeFunction::from_fn_ptr(layout_page_count));
+    let attached = function(ctx, NativeFunction::from_fn_ptr(data_objects));
     let acrobat_doc = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
         .accessor(js_string!("numPages"), Some(page_count), None, rw)
+        .accessor(js_string!("dataObjects"), Some(attached), None, rw)
         .build();
     let event_object = |ctx: &mut Context, name: &str, kind: Option<&str>, target: JsValue| {
         let mut o = ObjectInitializer::new(ctx);

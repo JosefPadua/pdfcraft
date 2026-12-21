@@ -8913,6 +8913,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
     let mut out = crate::js::JsOutput::default();
     let mut stopped = crate::xfa::XfaRun {
         page_count: 1,
+        data_objects: Default::default(),
         out: &mut out,
         datasets: None,
         ran_away: true,
@@ -8927,6 +8928,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
     let mut out = crate::js::JsOutput::default();
     let mut running = crate::xfa::XfaRun {
         page_count: 1,
+        data_objects: Default::default(),
         out: &mut out,
         datasets: None,
         ran_away: false,

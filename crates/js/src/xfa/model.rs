@@ -81,6 +81,8 @@ pub struct XfaDoc {
     pub page_count: usize,
     /// Whether the viewer highlights form fields (`app.runtimeHighlight`).
     pub highlight: bool,
+    /// The document's embedded files, for `event.target.dataObjects`.
+    pub data_objects: std::sync::Arc<[crate::DataObjectInfo]>,
 }
 
 /// Something a script changed or asked for.

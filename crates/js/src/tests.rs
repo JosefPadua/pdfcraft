@@ -983,6 +983,30 @@ mod xfa_model {
         run_xfa(script, &ev, &doc, &form(), Limits::default())
     }
 
+    /// An XFA form's scripts find its attached files on `event.target.dataObjects`, as forms
+    /// that list their attachments look the one to open up by name before `exportDataObject`;
+    /// with none attached it reads null.
+    #[test]
+    fn xfa_scripts_read_the_attached_files() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].qty[0]".into(), ..Default::default() };
+        let file = |name: &str, path: &str| crate::DataObjectInfo {
+            name: name.into(),
+            path: path.into(),
+            description: None,
+            mime_type: Some("application/pdf".into()),
+            size: Some(1234),
+            creation_date: None,
+            mod_date: None,
+        };
+        let doc = XfaDoc { data_objects: vec![file("N01_a", "smlouva.pdf"), file("N01_b", "faktura.pdf")].into(), ..Default::default() };
+        let script = "var d = event.target.dataObjects, found = null; for (var i = 0; i < d.length; i++) if (d[i].name == 'N01_b') found = d[i]; [d.length, found.path, found.MIMEType, found.size].join('|')";
+        let o = run_xfa(script, &ev, &doc, &form(), Limits::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("2|faktura.pdf|application/pdf|1234"));
+        let none = run_xfa("event.target.dataObjects === null", &ev, &XfaDoc::default(), &form(), Limits::default());
+        assert_eq!(none.result.as_deref(), Some("true"), "{none:?}");
+    }
+
     /// A calculate script finds its siblings by name and yields its last expression, and a
     /// value it sets comes back as an effect.
     #[test]

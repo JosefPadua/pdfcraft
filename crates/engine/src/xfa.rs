@@ -136,6 +136,8 @@ impl Changes {
 /// What a run of the form's scripts shares with the edit around it.
 pub(crate) struct XfaRun<'a> {
     pub page_count: usize,
+    /// The document's embedded files, for `event.target.dataObjects`.
+    pub data_objects: std::sync::Arc<[pdfcraft_js::DataObjectInfo]>,
     pub out: &'a mut JsOutput,
     /// The datasets stream this edit already wrote, replaced in place by later writes.
     pub datasets: Option<pdfcraft_cos::ObjRef>,
@@ -680,7 +682,13 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
-        let doc_info = XfaDoc { file_name: String::new(), page: 0, page_count: self.run.page_count, highlight: self.run.highlight };
+        let doc_info = XfaDoc {
+            file_name: String::new(),
+            page: 0,
+            page_count: self.run.page_count,
+            highlight: self.run.highlight,
+            data_objects: self.run.data_objects.clone(),
+        };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
         let (prompts, asked) = (self.run.answers.prompts.clone(), Arc::clone(&self.run.answers.asked));

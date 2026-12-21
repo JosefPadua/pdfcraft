@@ -238,6 +238,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
         let highlight = cx.highlight();
         let mut run = xfa::XfaRun {
             page_count: cx.pages,
+            data_objects: crate::js::data_objects(doc).0,
             out: &mut cx.xfa_out,
             datasets: cx.xfa_datasets,
             ran_away: false,
