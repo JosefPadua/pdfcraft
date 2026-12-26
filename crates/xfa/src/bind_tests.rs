@@ -727,7 +727,7 @@ fn party_sections(data: &str) -> Vec<String> {
         )
     };
     let body = format!(
-        r#"<subform name="party" layout="tb"><occur min="0" max="10"/><bind match="dataRef" ref="$.parties.party[*]"/><field name="number" {TEXT}<bind match="dataRef" ref="$.number"/></field><subform name="total" layout="tb"><bind match="dataRef" ref="$.total"/><field name="currency" {TEXT}<bind match="dataRef" ref="$.currency"/></field></subform>{}{}<subform name="agent" layout="tb"><bind match="none"/>{}</subform></subform>"#,
+        r#"<subform name="party" layout="tb"><occur min="0" max="10"/><bind match="dataRef" ref="$.parties.party[*]"/><subform name="file" layout="tb"><occur min="0" max="-1"/><bind match="dataRef" ref="$.files.file[*]"/><field name="name" {TEXT}<bind match="dataRef" ref="$.name"/></field></subform><field name="number" {TEXT}<bind match="dataRef" ref="$.number"/></field><subform name="total" layout="tb"><bind match="dataRef" ref="$.total"/><field name="currency" {TEXT}<bind match="dataRef" ref="$.currency"/></field></subform>{}{}<subform name="agent" layout="tb"><bind match="none"/>{}</subform></subform>"#,
         section("person", ""),
         section("company", &section("branch", "")),
         section("representative", "")
@@ -748,7 +748,11 @@ fn defaults_in_a_blank_record_leave_every_optional_section_to_be_filled_in() {
     assert_eq!(party_sections(""), all);
     assert_eq!(party_sections("<number>A</number>"), all);
     assert_eq!(party_sections("<number>A</number><total><currency>CZK</currency></total>"), all);
-    assert_eq!(party_sections("<number>A</number><person/><total><currency>CZK</currency></total>"), all, "an empty section says nothing");
+    assert_eq!(
+        party_sections("<number>A</number><person/><files><file><name/></file></files><total><currency>CZK</currency></total>"),
+        all,
+        "an empty section says nothing"
+    );
 }
 
 /// A value in one optional section makes the record filled in, for the sections next to it
@@ -758,5 +762,9 @@ fn a_filled_in_section_leaves_out_the_ones_its_record_lacks() {
     assert_eq!(party_sections("<number>A</number><person><title>Jana</title></person>"), ["person"]);
     assert_eq!(party_sections("<company><title>Example Ltd</title></company>"), ["company"]);
     assert_eq!(party_sections("<company><title>Example Ltd</title><branch><title>Brno</title></branch></company>"), ["company", "branch"]);
+    assert!(
+        party_sections("<number>A</number><files><file><name>invoice.pdf</name></file></files>").is_empty(),
+        "a row of a repeating section counts"
+    );
     assert_eq!(party_sections("<representative><title>Eva</title></representative>"), ["representative"]);
 }

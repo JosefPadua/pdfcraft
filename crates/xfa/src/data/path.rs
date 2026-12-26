@@ -271,8 +271,8 @@ fn optional_section(sf: &Subform) -> Option<&str> {
 ///
 /// Any value isn't enough to call the record filled in: a blank form's data may hold defaults (a
 /// row's number, a switch, a currency), and leaving its sections out would hide what is to be
-/// filled in. What tells is a value in an optional section: another one of the same data scope,
-/// or one the scope itself is part of. Without one, `sf` keeps the one instance
+/// filled in. What tells is a value in an optional section: another one of the same data scope
+/// (rows of a repeating one too, such as the attached files), or one the scope itself is part of. Without one, `sf` keeps the one instance
 /// [`crate::layout::instance_count`] gives it.
 pub(crate) fn absent_in_data(tpl: &Template, data: &DataNode, sf: &Subform, parent_som: &str) -> bool {
     let Some(r) = optional_section(sf) else { return false };
@@ -320,12 +320,12 @@ fn holds_value(n: &DataNode, budget: &mut usize) -> bool {
     !n.text.trim().is_empty() || n.children.iter().any(|c| holds_value(c, budget))
 }
 
-/// Whether `found` holds for an [`optional_section`] among `nodes` or in the transparent
-/// containers among them, which are part of the same data scope.
+/// Whether `found` holds for the reference of an optional subform, repeating or not, among `nodes`
+/// or in the transparent containers among them, which are part of the same data scope.
 fn section_in_scope(nodes: &[Node], depth: usize, found: &dyn Fn(&Subform, &str) -> bool) -> bool {
     depth <= MAX_DEPTH
         && nodes.iter().any(|n| match n {
-            Node::Subform(s) => match optional_section(s) {
+            Node::Subform(s) => match s.common.data_ref.as_deref().filter(|_| s.occur.min == 0 && s.common.follows_ref) {
                 Some(r) => found(s, r),
                 None => s.data_name().is_none() && !s.common.follows_ref && section_in_scope(&s.children, depth + 1, found),
             },
