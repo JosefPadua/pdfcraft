@@ -716,3 +716,47 @@ fn optional_subforms_a_filled_in_record_leaves_out_have_no_instance() {
     assert_eq!(shown("<parties><party><company><title>Example Ltd</title></company></party></parties>"), ["company"]);
     assert_eq!(shown(""), ["person", "company", "representative"], "a blank form keeps every alternative to fill in");
 }
+
+/// The sections shown of a party whose data scope holds `data`: a person or a company, each
+/// with an optional branch office, an optional representative inside a transparent container,
+/// and the party's own number.
+fn party_sections(data: &str) -> Vec<String> {
+    let section = |name: &str, inner: &str| {
+        format!(
+            r#"<subform name="{name}" layout="tb"><occur min="0" max="1"/><bind match="dataRef" ref="$.{name}"/><field name="title" {TEXT}<bind match="dataRef" ref="$.title"/></field>{inner}</subform>"#
+        )
+    };
+    let body = format!(
+        r#"<subform name="party" layout="tb"><occur min="0" max="10"/><bind match="dataRef" ref="$.parties.party[*]"/><field name="number" {TEXT}<bind match="dataRef" ref="$.number"/></field><subform name="total" layout="tb"><bind match="dataRef" ref="$.total"/><field name="currency" {TEXT}<bind match="dataRef" ref="$.currency"/></field></subform>{}{}<subform name="agent" layout="tb"><bind match="none"/>{}</subform></subform>"#,
+        section("person", ""),
+        section("company", &section("branch", "")),
+        section("representative", "")
+    );
+    let form = layout_xml(&xdp(&body, &format!("<parties><party>{data}</party></parties>"))).unwrap();
+    let mut out: Vec<String> = Vec::new();
+    for w in form.pages.iter().flat_map(|p| widgets(p)).filter(|w| w.som.ends_with(".title[0]")) {
+        out.extend(w.som.split('.').rev().nth(1).map(|s| s.trim_end_matches("[0]").to_string()));
+    }
+    out
+}
+
+/// Defaults a blank form's data holds (a party's number, the currency of a section that is
+/// always there) don't make it a filled-in record: every optional section stays to be filled in.
+#[test]
+fn defaults_in_a_blank_record_leave_every_optional_section_to_be_filled_in() {
+    let all = ["person", "company", "branch", "representative"];
+    assert_eq!(party_sections(""), all);
+    assert_eq!(party_sections("<number>A</number>"), all);
+    assert_eq!(party_sections("<number>A</number><total><currency>CZK</currency></total>"), all);
+    assert_eq!(party_sections("<number>A</number><person/><total><currency>CZK</currency></total>"), all, "an empty section says nothing");
+}
+
+/// A value in one optional section makes the record filled in, for the sections next to it
+/// (also through a transparent container) and the ones inside it.
+#[test]
+fn a_filled_in_section_leaves_out_the_ones_its_record_lacks() {
+    assert_eq!(party_sections("<number>A</number><person><title>Jana</title></person>"), ["person"]);
+    assert_eq!(party_sections("<company><title>Example Ltd</title></company>"), ["company"]);
+    assert_eq!(party_sections("<company><title>Example Ltd</title><branch><title>Brno</title></branch></company>"), ["company", "branch"]);
+    assert_eq!(party_sections("<representative><title>Eva</title></representative>"), ["representative"]);
+}

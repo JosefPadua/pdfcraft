@@ -255,34 +255,83 @@ pub(crate) fn data_instances(tpl: &Template, data: &DataNode, sf: &Subform, pare
     })
 }
 
-/// Whether the optional subform `sf` (`occur min="0"`) under the container at `parent_som` has
-/// no instance because a filled-in record leaves it out: it binds by an explicit reference
-/// without a `[*]` to one node, the data scope it sits in holds data, and that node isn't there.
-/// A merge with data makes no instance of such a subform (XFA 3.3, "Repeating Elements using
-/// Occurrence Limits": no fewer than `min`, here none), which is how a form shows only the
-/// alternative its data holds (a person's details or a company's) and only the sections that
-/// were filled in. A scope with no value in it (a blank form, whose data may hold empty
-/// elements for every section, or a new row) keeps the one instance
-/// [`crate::layout::instance_count`] gives it, to be filled in.
+/// The reference of an optional section: a subform with `occur min="0"` that binds by an explicit
+/// reference naming one node (no `[*]`), so its node is in the data only when it was filled in.
+fn optional_section(sf: &Subform) -> Option<&str> {
+    let c = &sf.common;
+    c.data_ref.as_deref().filter(|r| sf.occur.min == 0 && c.follows_ref && !r.split('.').any(is_star_segment))
+}
+
+/// Whether the [`optional_section`] `sf` under the container at `parent_som` has no instance
+/// because a filled-in record leaves it out: its node isn't in the data, and the record is
+/// filled in there. A merge with data makes no instance of such a subform (XFA 3.3, "Repeating
+/// Elements using Occurrence Limits": no fewer than `min`, here none), which is how a form shows
+/// only the alternative its data holds (a person's details or a company's) and only the sections
+/// that were filled in.
+///
+/// Any value isn't enough to call the record filled in: a blank form's data may hold defaults (a
+/// row's number, a switch, a currency), and leaving its sections out would hide what is to be
+/// filled in. What tells is a value in an optional section: another one of the same data scope,
+/// or one the scope itself is part of. Without one, `sf` keeps the one instance
+/// [`crate::layout::instance_count`] gives it.
 pub(crate) fn absent_in_data(tpl: &Template, data: &DataNode, sf: &Subform, parent_som: &str) -> bool {
-    /// Whether `n` or a node under it holds a value, looking at no more than `budget` nodes.
-    fn holds_value(n: &DataNode, budget: &mut usize) -> bool {
-        if *budget == 0 {
-            return false;
-        }
-        *budget -= 1;
-        !n.text.trim().is_empty() || n.children.iter().any(|c| holds_value(c, budget))
-    }
-    if sf.occur.min != 0 || !sf.common.follows_ref {
-        return false;
-    }
-    let Some(r) = sf.common.data_ref.as_deref().filter(|r| !r.split('.').any(is_star_segment)) else { return false };
-    let parent = data_path(tpl, parent_som);
-    if parent.is_empty() || !data.get(&parent).is_some_and(|scope| holds_value(scope, &mut 100_000)) {
+    let Some(r) = optional_section(sf) else { return false };
+    let scope = data_path(tpl, parent_som);
+    if scope.is_empty() {
         return false;
     }
     let record = record_path(tpl);
-    resolve_ref(r, &parent, record.as_ref(), sf.common.star_ordinal).is_some_and(|path| data.get(&path).is_none())
+    if !resolve_ref(r, &scope, record.as_ref(), sf.common.star_ordinal).is_some_and(|path| data.get(&path).is_none()) {
+        return false;
+    }
+    let has_value = |path: &DataPath| data.get(path).is_some_and(|n| holds_value(n, &mut 100_000));
+    if !has_value(&scope) {
+        return false;
+    }
+    // From the container up: is the scope part of an optional section, and which is the outermost
+    // container of the same data scope (the ones inside it are transparent)?
+    let mut outermost = parent_som;
+    let mut som = parent_som;
+    loop {
+        if matches!(template_object(tpl, som), Some(Node::Subform(s)) if optional_section(s).is_some()) {
+            return true;
+        }
+        let Some((up, _)) = som.rsplit_once('.') else { break };
+        som = up;
+        if data_path(tpl, som) == scope {
+            outermost = som;
+        }
+    }
+    let children = match template_object(tpl, outermost) {
+        Some(Node::Subform(s)) => &s.children,
+        Some(Node::Area(a)) => &a.children,
+        Some(_) => return false,
+        None => &tpl.root.children,
+    };
+    section_in_scope(children, 0, &|s, r| resolve_ref(r, &scope, record.as_ref(), s.common.star_ordinal).is_some_and(|path| has_value(&path)))
+}
+
+/// Whether `n` or a node under it holds a value, looking at no more than `budget` nodes.
+fn holds_value(n: &DataNode, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    !n.text.trim().is_empty() || n.children.iter().any(|c| holds_value(c, budget))
+}
+
+/// Whether `found` holds for an [`optional_section`] among `nodes` or in the transparent
+/// containers among them, which are part of the same data scope.
+fn section_in_scope(nodes: &[Node], depth: usize, found: &dyn Fn(&Subform, &str) -> bool) -> bool {
+    depth <= MAX_DEPTH
+        && nodes.iter().any(|n| match n {
+            Node::Subform(s) => match optional_section(s) {
+                Some(r) => found(s, r),
+                None => s.data_name().is_none() && !s.common.follows_ref && section_in_scope(&s.children, depth + 1, found),
+            },
+            Node::Area(a) => section_in_scope(&a.children, depth + 1, found),
+            Node::Field(_) | Node::ExclGroup(_) | Node::Draw(_) => false,
+        })
 }
 
 /// Number the objects whose reference has a `[*]` ([`Common::star_ordinal`]): each counts the
