@@ -51,6 +51,11 @@ pub struct FormNode {
     pub occur_max: Option<usize>,
     pub index: usize,
     pub children: Vec<FormNode>,
+    /// Subforms: one copy of each child section scripts add and take away ([`Subform::switched`]),
+    /// as a new instance starts out. Not part of the form.
+    pub dormant: Vec<FormNode>,
+    /// Choice lists: the entries (saved value, shown text) scripts gave the list.
+    pub items: Option<Vec<(String, String)>>,
     /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`.
     pub display_picture: Option<String>,
     /// The object's attributes and property elements as the template gives them, for scripts to
@@ -138,11 +143,41 @@ impl std::fmt::Debug for BoundFields {
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    /// How many instances there are of each section scripts add and take away that binds to no data
+    /// node (the data tells for the others), by its SOM path without its own index.
+    pub counts: BTreeMap<String, usize>,
+    /// The entries (saved value, shown text) scripts gave each choice list.
+    pub items: BTreeMap<String, Vec<(String, String)>>,
+    /// The values of fields kept apart from the data ([`Field::kept_apart`]).
+    pub values: BTreeMap<String, String>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.presence.is_empty() && self.access.is_empty()
+        self.presence.is_empty() && self.access.is_empty() && self.counts.is_empty() && self.items.is_empty() && self.values.is_empty()
+    }
+
+    /// Follow the removal of instance `index` of the subform at `prefix` (its SOM path without its
+    /// index): what was set in it goes, and what was set in the instances after it moves down with them.
+    pub fn instance_removed(&mut self, prefix: &str, index: usize) {
+        /// The key `som` has afterwards; `None` when it was in the removed instance.
+        fn moved(som: &str, prefix: &str, removed: usize) -> Option<String> {
+            let after = som.strip_prefix(prefix).and_then(|r| r.strip_prefix('[')).and_then(|r| r.split_once(']'));
+            let Some((k, rest)) = after.and_then(|(i, rest)| Some((i.parse::<usize>().ok()?, rest))) else { return Some(som.to_string()) };
+            match k.cmp(&removed) {
+                std::cmp::Ordering::Less => Some(som.to_string()),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(format!("{prefix}[{}]{rest}", k - 1)),
+            }
+        }
+        fn shift<V>(map: &mut BTreeMap<String, V>, prefix: &str, removed: usize) {
+            *map = std::mem::take(map).into_iter().filter_map(|(som, v)| Some((moved(&som, prefix, removed)?, v))).collect();
+        }
+        shift(&mut self.presence, prefix, index);
+        shift(&mut self.access, prefix, index);
+        shift(&mut self.counts, prefix, index);
+        shift(&mut self.items, prefix, index);
+        shift(&mut self.values, prefix, index);
     }
 }
 
@@ -189,6 +224,36 @@ pub fn overrides(doc: &Document) -> Overrides {
             }
         }
     }
+    if let Some(m) = d.get(b"Counts").map(|m| doc.resolve(m))
+        && let Some(m) = m.as_dict()
+    {
+        for (k, v) in m.iter().take(MAX_OVERRIDES) {
+            if let Some(n) = v.as_int().and_then(|n| usize::try_from(n).ok()) {
+                out.counts.insert(String::from_utf8_lossy(k).into_owned(), n);
+            }
+        }
+    }
+    if let Some(m) = d.get(b"Values").map(|m| doc.resolve(m))
+        && let Some(m) = m.as_dict()
+    {
+        for (k, v) in m.iter().take(MAX_OVERRIDES) {
+            if let Some(v) = doc.resolve(v).as_string() {
+                out.values.insert(String::from_utf8_lossy(k).into_owned(), v.to_text());
+            }
+        }
+    }
+    // Each list is one array: a saved value, then the text shown for it, and so on.
+    if let Some(m) = d.get(b"Items").map(|m| doc.resolve(m))
+        && let Some(m) = m.as_dict()
+    {
+        for (k, v) in m.iter().take(MAX_OVERRIDES) {
+            let v = doc.resolve(v);
+            let Some(texts) = v.as_array() else { continue };
+            let text = |o: &Object| o.as_string().map(|s| s.to_text()).unwrap_or_default();
+            let items = texts.as_chunks::<2>().0.iter().map(|[value, shown]| (text(value), text(shown))).collect();
+            out.items.insert(String::from_utf8_lossy(k).into_owned(), items);
+        }
+    }
     out
 }
 
@@ -209,6 +274,28 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
                 m.set(k.as_bytes().to_vec(), Object::String(PdfString::text(v)));
             }
             d.set(which.as_bytes().to_vec(), Object::Dict(m));
+        }
+        if !ov.counts.is_empty() {
+            let mut m = Dict::new();
+            for (k, n) in ov.counts.iter().take(MAX_OVERRIDES) {
+                m.set(k.as_bytes().to_vec(), Object::Int(i64::try_from(*n).unwrap_or(i64::MAX)));
+            }
+            d.set(b"Counts".to_vec(), Object::Dict(m));
+        }
+        if !ov.values.is_empty() {
+            let mut m = Dict::new();
+            for (k, v) in ov.values.iter().take(MAX_OVERRIDES) {
+                m.set(k.as_bytes().to_vec(), Object::String(PdfString::text(v)));
+            }
+            d.set(b"Values".to_vec(), Object::Dict(m));
+        }
+        if !ov.items.is_empty() {
+            let mut m = Dict::new();
+            for (k, items) in ov.items.iter().take(MAX_OVERRIDES) {
+                let texts = items.iter().flat_map(|(v, t)| [v, t]).map(|t| Object::String(PdfString::text(t))).collect();
+                m.set(k.as_bytes().to_vec(), Object::Array(texts));
+            }
+            d.set(b"Items".to_vec(), Object::Dict(m));
         }
         acro.set(OVERRIDES_KEY.to_vec(), Object::Dict(d));
     }
@@ -320,6 +407,9 @@ impl Walker<'_> {
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
     fn field(&mut self, f: &Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
+        let items = self.ov.items.get(&som).filter(|_| radio.is_none());
+        let relisted = items.map(|items| f.with_items(items));
+        let f = relisted.as_ref().unwrap_or(f);
         let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
@@ -345,6 +435,8 @@ impl Walker<'_> {
             occur_max: Some(1),
             index,
             children: Vec::new(),
+            dormant: Vec::new(),
+            items: items.cloned(),
             display_picture: f.display_picture.clone(),
             props: Arc::clone(&f.common.props),
         }
@@ -367,6 +459,50 @@ impl Walker<'_> {
         }
     }
 
+    /// One copy of each section among `nodes`, the children of `parent_som`, that scripts add and take
+    /// away ([`Subform::switched`]), as a new instance starts out: nothing filled in or changed, and
+    /// none of the sections inside it there yet.
+    fn dormant(&mut self, nodes: &[Node], parent_som: &str, depth: usize) -> Vec<FormNode> {
+        static UNCHANGED: Overrides = Overrides {
+            presence: BTreeMap::new(),
+            access: BTreeMap::new(),
+            counts: BTreeMap::new(),
+            items: BTreeMap::new(),
+            values: BTreeMap::new(),
+        };
+        let mut out = Vec::new();
+        if depth > MAX_DEPTH {
+            return out;
+        }
+        for n in nodes {
+            let Node::Subform(sf) = n else { continue };
+            if !sf.switched || !self.take() {
+                continue;
+            }
+            let som = child_som(parent_som, sf.common.name.as_deref(), 0);
+            let (data, ov) = (self.data.take(), std::mem::replace(&mut self.ov, &UNCHANGED));
+            let suppress = std::mem::replace(&mut self.suppress_events, true);
+            let children = self.children(&sf.children, &som, depth + 1);
+            let dormant = self.dormant(&sf.children, &som, depth + 1);
+            (self.data, self.ov, self.suppress_events) = (data, ov, suppress);
+            out.push(FormNode {
+                name: sf.common.name.clone().unwrap_or_default(),
+                som,
+                kind: Some(NodeKind::Subform),
+                presence: presence_name(sf.common.presence).into(),
+                access: "open".into(),
+                repeatable: sf.occur.max != Some(1),
+                occur_min: sf.occur.min,
+                occur_max: sf.occur.max,
+                children,
+                dormant,
+                props: Arc::clone(&sf.common.props),
+                ..Default::default()
+            });
+        }
+        out
+    }
+
     /// The live nodes of `nodes`, the children of `parent_som`, with their scripts recorded: one per
     /// instance of a repeating subform (what the data holds, else its initial count). Nothing past
     /// [`MAX_DEPTH`] is built, and building stops once the object budget is spent.
@@ -383,7 +519,7 @@ impl Walker<'_> {
             let sib = sibs.at(i);
             match n {
                 Node::Subform(sf) => {
-                    let instances = crate::layout::subform_instances(self.tpl, self.data, sf, parent_som, sib);
+                    let instances = crate::layout::subform_instances(self.tpl, self.data, &self.ov.counts, sf, parent_som, sib);
                     for k in 0..instances {
                         // The first instance was counted above.
                         if k > 0 && !self.take() {
@@ -396,6 +532,7 @@ impl Walker<'_> {
                         self.push_events(&som, &sf.scripts, None, None, None);
                         let children = self.children(&sf.children, &som, depth + 1);
                         self.suppress_events = suppress;
+                        let dormant = self.dormant(&sf.children, &som, depth + 1);
                         out.push(FormNode {
                             name: sf.common.name.clone().unwrap_or_else(|| "#subform".into()),
                             som: som.clone(),
@@ -409,6 +546,8 @@ impl Walker<'_> {
                             occur_max: sf.occur.max,
                             index,
                             children,
+                            dormant,
+                            items: None,
                             display_picture: None,
                             props: Arc::clone(&sf.common.props),
                         });
@@ -668,6 +807,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
 /// the pages are laid out ([`crate::layout::layout_with_overrides`]).
 pub fn apply_overrides(tpl: &Template, ov: &Overrides) -> Template {
     let mut t = tpl.clone();
+    t.counts = ov.counts.clone();
     if !ov.is_empty() {
         let mut root = vec![Node::Subform(Box::new(t.root.clone()))];
         apply_overrides_to(&mut root, "", ov, 0);
@@ -800,8 +940,8 @@ pub fn page_area_uses(doc: &Document, tpl: &Template) -> HashMap<String, usize> 
 /// generated fields (a script added a row or hid a subform).
 pub fn rerender(doc: &mut Document, tpl: &Template) -> Result<Report, XfaError> {
     let packets = crate::read_packets(doc)?.ok_or(XfaError::NotXfa)?;
-    let data = parse_datasets(&packets.xdp);
     let ov = overrides(doc);
+    let data = crate::with_kept_apart(tpl, parse_datasets(&packets.xdp), &ov);
     let laid = apply_overrides(tpl, &ov);
     let form = crate::layout::layout_with_overrides(&laid, data.as_ref(), &ov)?;
     if form.pages.is_empty() {

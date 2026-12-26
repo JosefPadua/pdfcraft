@@ -229,7 +229,8 @@ pub(crate) fn run_here_with(
         out.error = Some(e.to_string());
     }
     if let Some(h) = ctx.remove_data::<Shared>() {
-        let h = h.into_inner();
+        let mut h = h.into_inner();
+        h.push_changed_lists();
         *loaded_bytes = h.loaded_bytes;
         out.notes = h.notes();
         out.effects = h.effects;

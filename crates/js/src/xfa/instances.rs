@@ -34,7 +34,7 @@ pub(super) fn instance_manager(ctx: &mut Context, parent: usize, name: &str) -> 
     let (count, min, max) = {
         let h = host(ctx)?.borrow();
         let live = instances(&h, parent, name);
-        let first = live.first().and_then(|i| h.nodes.get(*i));
+        let first = live.first().copied().or_else(|| dormant_named(&h, parent, name)).and_then(|i| h.nodes.get(i));
         (live.len(), first.map_or(0, |n| n.occur_min), first.and_then(|n| n.occur_max))
     };
     let key = ObjectInitializer::new(ctx)
@@ -142,14 +142,23 @@ fn child_som(parent_som: String, name: &str, index: usize) -> String {
 fn subtree_bytes(h: &XHost, src: usize, depth: usize) -> usize {
     let Some(n) = h.nodes.get(src).filter(|_| depth <= MAX_DEPTH) else { return 0 };
     let own = std::mem::size_of::<HNode>().saturating_add(n.name.len()).saturating_add(n.som.len());
-    n.children
-        .iter()
-        .filter(|&&k| !h.nodes.get(k).is_some_and(|c| c.gone || c.repeatable && c.index > 0))
-        .fold(own, |sum, &k| sum.saturating_add(subtree_bytes(h, k, depth + 1)))
+    n.children.iter().filter(|&&k| copied(h, n, k)).fold(own, |sum, &k| sum.saturating_add(subtree_bytes(h, k, depth + 1)))
 }
 
-/// A copy of `src`'s subtree (values cleared) under `parent`, returning the copy's index.
-fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize) -> Option<usize> {
+/// The section `name` a script can add under `parent` ([`super::XfaNode::dormant`]).
+pub(crate) fn dormant_named(h: &XHost, parent: usize, name: &str) -> Option<usize> {
+    h.nodes.get(parent)?.dormant.iter().copied().find(|&i| h.nodes.get(i).is_some_and(|n| &*n.name == name))
+}
+
+/// Whether a new instance of `n` starts with its child `k`: nested repeating subforms copy their
+/// first instance only, and a section scripts add and take away starts out absent.
+fn copied(h: &XHost, n: &HNode, k: usize) -> bool {
+    let Some(c) = h.nodes.get(k) else { return false };
+    !(c.gone || c.repeatable && c.index > 0 || n.dormant.iter().any(|&d| h.nodes.get(d).is_some_and(|d| d.name == c.name)))
+}
+
+/// A copy of `src`'s subtree (values cleared, unless `keep` as the template gives them) under `parent`, returning the copy's index.
+fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, keep: bool, depth: usize) -> Option<usize> {
     if depth > MAX_DEPTH || h.nodes.len() >= MAX_NODES {
         return None;
     }
@@ -160,7 +169,7 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
                 name: n.name.clone(),
                 som: "".into(),
                 kind: n.kind,
-                value: String::new(),
+                value: if keep { n.value.clone() } else { String::new() },
                 numeric: n.numeric,
                 presence: n.presence.clone(),
                 access: n.access.clone(),
@@ -170,26 +179,23 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
                 index: n.index,
                 parent,
                 children: Arc::from([]),
+                // Shared: nothing changes them, and an instance made from one gets its own parent.
+                dormant: Arc::clone(&n.dormant),
                 gone: false,
-                // The copy holds no value, so nothing is shown in its picture either.
-                formatted: None,
+                // A copy without a value shows nothing in its picture either.
+                formatted: if keep { n.formatted.clone() } else { None },
                 props: std::sync::Arc::clone(&n.props),
                 // A new instance lists what the template lists.
                 items: None,
             },
-            n.children.clone(),
+            n.children.iter().copied().filter(|&k| copied(h, n, k)).collect::<Vec<_>>(),
         )
     };
     let idx = h.nodes.len();
     h.nodes.push(template);
     let mut copied = Vec::new();
-    for k in kids.iter().copied() {
-        // Nested repeating subforms copy their first instance only.
-        let skip = h.nodes.get(k).is_some_and(|c| c.gone || c.repeatable && c.index > 0);
-        if skip {
-            continue;
-        }
-        if let Some(ci) = clone_subtree(h, k, Some(idx), depth + 1) {
+    for k in kids {
+        if let Some(ci) = clone_subtree(h, k, Some(idx), keep, depth + 1) {
             copied.push(ci);
         }
     }
@@ -212,13 +218,14 @@ fn remove_instance_of(ctx: &mut Context, parent: usize, name: &str, i: usize) ->
 
 impl XHost {
     /// A new instance of the subform `name` under `parent`, after the last one; `None` when the
-    /// subform doesn't repeat, is at its maximum, or the run added its limit.
+    /// subform neither repeats nor is a section scripts add and take away, is at its maximum, or the run added its limit.
     pub(crate) fn add_instance(&mut self, parent: usize, name: &str) -> Option<usize> {
         let h = self;
         let live = instances(h, parent, name);
-        let &first = live.first()?;
+        let dormant = dormant_named(h, parent, name);
+        let first = dormant.or_else(|| live.first().copied())?;
         let (repeatable, max) = h.nodes.get(first).map(|n| (n.repeatable, n.occur_max)).unwrap_or((false, Some(1)));
-        if !repeatable || max.is_some_and(|m| live.len() >= m) || h.added >= MAX_ADDED || h.nodes.len() >= MAX_NODES {
+        if !(repeatable || dormant.is_some()) || max.is_some_and(|m| live.len() >= m) || h.added >= MAX_ADDED || h.nodes.len() >= MAX_NODES {
             return None;
         }
         // The copy's SOM, as `renumber` will give it, so its effect is reserved before the copy.
@@ -231,7 +238,7 @@ impl XHost {
         if !h.reserve(&XfaEffect::AddInstance { som: String::new() }, som.len().saturating_add(copied)) {
             return None;
         }
-        let new = clone_subtree(h, first, Some(parent), 0)?;
+        let new = clone_subtree(h, first, Some(parent), dormant.is_some(), 0)?;
         let last = live.last().copied().unwrap_or(first);
         if let Some(n) = h.nodes.get_mut(new) {
             n.index = live.len();
@@ -271,13 +278,14 @@ impl XHost {
         }
     }
 
-    /// Remove instance `i` of the subform `name` under `parent` (never below the minimum, or
-    /// below one).
+    /// Remove instance `i` of the subform `name` under `parent` (never below the minimum, or, but
+    /// for a section scripts can add again, below one).
     pub(crate) fn remove_instance(&mut self, parent: usize, name: &str, i: usize) {
         let h = self;
         let live = instances(h, parent, name);
         let Some(&gone) = live.get(i) else { return };
-        let min = h.nodes.get(gone).map_or(0, |n| n.occur_min).max(1);
+        let floor = usize::from(dormant_named(h, parent, name).is_none());
+        let min = h.nodes.get(gone).map_or(0, |n| n.occur_min).max(floor);
         if live.len() <= min {
             return;
         }

@@ -45,6 +45,17 @@ pub(crate) fn failure_notice(error: &str, form: bool) -> String {
     }
 }
 
+/// Whether `error` is an XFA form's own slip: a script that runs by itself (as a field changes or the form opens, not
+/// on a click) reached for an object that isn't there, a section not added yet, say. Forms are full of these, late in
+/// scripts that did their work; Acrobat leaves them to its console, and so does the notice.
+fn forms_own_slip(error: &str) -> bool {
+    let first = error.lines().next().unwrap_or_default();
+    // An XFA script's error starts with its object's path and the event (`form[0].kind[0] (change): …`).
+    let Some((place, what)) = first.split_once("): ") else { return false };
+    place.rsplit_once("] (").is_some_and(|(_, activity)| activity != "click")
+        && what.starts_with("TypeError: cannot convert 'null' or 'undefined' to object")
+}
+
 /// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
 pub(crate) fn document_name(name: &str) -> String {
     name.chars()
@@ -230,7 +241,7 @@ impl PdfCraftApp {
         if by_user
             && !turned_off
             && self.js_dialog != Some(crate::JsDialog::Console)
-            && let Some(e) = out.errors.iter().find(|e| !out.doc_errors.contains(e))
+            && let Some(e) = out.errors.iter().find(|e| !out.doc_errors.contains(e) && !forms_own_slip(e))
         {
             let document = self.session.get(id).map(|d| document_name(&d.name)).unwrap_or_default();
             let form = self.session.get(id).is_some_and(|d| !d.form.is_empty());
@@ -759,6 +770,22 @@ mod doc_error_notice_tests {
         assert!(app.js_console.log.iter().any(|l| l.contains("tick is not defined")), "{:?}", app.js_console.log);
         app.handle_js(&ctx, id, failing());
         assert!(app.script_failure.is_some() || app.script_shown.is_some(), "a click's failure is said");
+    }
+
+    /// An XFA form's change script that reaches for a section that isn't there stays a console line; one that calls what
+    /// PdfCraft doesn't have, and any that fails on a click, is said.
+    #[test]
+    fn an_xfa_forms_own_slip_raises_no_failure_notice() {
+        let slip = "TypeError: cannot convert 'null' or 'undefined' to object (unknown at :1:47)";
+        assert!(forms_own_slip(&format!("form[0].kind[0] (change): {slip}\n    at <eval>")));
+        assert!(!forms_own_slip(&format!("form[0].add[0] (click): {slip}")));
+        assert!(!forms_own_slip("form[0].kind[0] (change): TypeError: not a callable function"));
+        assert!(!forms_own_slip(slip));
+        let ctx = egui::Context::default();
+        let (mut app, id) = app(&ctx);
+        app.handle_js(&ctx, id, JsOutput { errors: vec![format!("form[0].kind[0] (change): {slip}")], ..Default::default() });
+        assert!(app.script_failure.is_none() && app.script_shown.is_none());
+        assert!(app.js_console.log.iter().any(|l| l.contains("form[0].kind[0]")), "{:?}", app.js_console.log);
     }
 
     /// #10302: a script failing in a document with no form (a link's script in a plain PDF) is said to be the

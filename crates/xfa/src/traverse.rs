@@ -171,7 +171,7 @@ impl<'t> Tree<'t> {
     /// How many instances of `sf` under the container at `parent_som` the layout made, counted
     /// as it counts them (one for a subform that isn't shown, which it doesn't lay out).
     fn instances(&self, sf: &Subform, parent_som: &str, sib: usize, shown: bool) -> usize {
-        if shown { subform_instances(self.tpl, self.data, sf, parent_som, sib) } else { 1 }
+        if shown { subform_instances(self.tpl, self.data, &self.tpl.counts, sf, parent_som, sib) } else { 1 }
     }
 
     /// Add `node` (each instance of a repeating subform) and everything in it, under `parent`

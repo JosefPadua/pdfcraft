@@ -768,3 +768,72 @@ fn a_filled_in_section_leaves_out_the_ones_its_record_lacks() {
     );
     assert_eq!(party_sections("<representative><title>Eva</title></representative>"), ["representative"]);
 }
+
+/// The fields shown of a form whose scripts switch between a person (bound to `$.person`), a company (`$.company`) and
+/// an address that binds to none, with `counts` as scripts left them.
+fn switched_fields(data: &str, counts: &[(&str, usize)]) -> Vec<String> {
+    let field = |name: &str| format!(r#"<field name="{name}" {TEXT}</field>"#);
+    let section = |name: &str, bind: &str| {
+        format!(r#"<subform name="{name}" layout="tb"><occur min="0"/><bind {bind}/>{}</subform>"#, field(&format!("{name}_title")))
+    };
+    let body = format!(
+        r#"<field name="kind" {TEXT}<event activity="change"><script contentType="application/x-javascript">_person.addInstance(); _company.removeInstance(0); this.parent._address.addInstance();</script></event></field>{}{}{}{}"#,
+        section("person", r#"match="dataRef" ref="$.person""#),
+        section("company", r#"match="dataRef" ref="$.company""#),
+        section("address", r#"match="none""#),
+        section("extra", r#"match="none""#),
+    );
+    let xdp = xdp(&body, data);
+    let (mut tpl, _) = crate::parse(&xdp).unwrap();
+    tpl.counts = counts.iter().map(|(som, n)| (som.to_string(), *n)).collect();
+    let form = crate::layout(&tpl, crate::parse_datasets(&xdp).as_ref()).unwrap();
+    form.pages.iter().flat_map(|p| widgets(p)).filter_map(|w| w.som.rsplit('.').next().map(|s| s.trim_end_matches("[0]").to_string())).collect()
+}
+
+/// A section the form's scripts add and take away is there when the data holds it or a script left it there, and not before;
+/// one no script names stays to be filled in, since nothing could add it.
+#[test]
+fn a_section_scripts_add_is_shown_once_the_data_or_a_script_has_it() {
+    assert_eq!(switched_fields("", &[]), ["kind", "extra_title"]);
+    assert_eq!(switched_fields("<person/>", &[]), ["kind", "person_title", "extra_title"]);
+    assert_eq!(switched_fields("<company><company_title>X</company_title></company>", &[]), ["kind", "company_title", "extra_title"]);
+    assert_eq!(switched_fields("<address_title/>", &[]), ["kind", "address_title", "extra_title"], "its field's data node says it is there");
+    assert_eq!(switched_fields("", &[("form[0].address", 1)]), ["kind", "address_title", "extra_title"]);
+    assert_eq!(switched_fields("<address_title>X</address_title>", &[("form[0].address", 0)]), ["kind", "extra_title"]);
+}
+
+/// Only a field that binds to nothing and has the name of a node a section binds to is kept apart from the data.
+#[test]
+fn a_field_named_like_a_sections_node_is_kept_apart_from_the_data() {
+    let check = |name: &str| format!(r#"<field name="{name}" {TEXT}<bind match="none"/></field>"#);
+    let body = format!(
+        r#"{}{}<subform name="claim_part" layout="tb"><occur min="0"/><bind match="dataRef" ref="$.claim"/><field name="amount" {TEXT}</field></subform>"#,
+        check("claim"),
+        check("other")
+    );
+    let (tpl, _) = crate::parse(&xdp(&body, "")).unwrap();
+    let path = |som: &str| crate::data_path(&tpl, som);
+    assert!(crate::is_kept_apart(&path("form[0].claim[0]")));
+    assert!(!crate::is_kept_apart(&path("form[0].other[0]")));
+    assert_eq!(path("form[0].claim_part[0].amount[0]"), [("form".to_string(), 0), ("claim".to_string(), 0), ("amount".to_string(), 0)]);
+    let ov = crate::Overrides { values: [("form[0].claim[0]".to_string(), "1".to_string())].into(), ..Default::default() };
+    let data = crate::with_kept_apart(&tpl, None, &ov).unwrap();
+    assert_eq!(data.value_at(&path("form[0].claim[0]")).as_deref(), Some("1"));
+    assert_eq!(data.value_at(&path("form[0].claim_part[0]")), None, "the section's own node is not there");
+}
+
+/// What is kept by SOM path follows the removal of an instance before it.
+#[test]
+fn overrides_follow_a_removed_instance() {
+    let mut ov = crate::Overrides::default();
+    for i in 0..3 {
+        ov.presence.insert(format!("f[0].row[{i}].a[0]"), format!("p{i}"));
+    }
+    ov.counts.insert("f[0].row[2].part".into(), 1);
+    ov.values.insert("f[0].rows[1].b[0]".into(), "kept".into());
+    ov.instance_removed("f[0].row", 1);
+    let presence: Vec<(&str, &str)> = ov.presence.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(presence, [("f[0].row[0].a[0]", "p0"), ("f[0].row[1].a[0]", "p2")]);
+    assert_eq!(ov.counts.keys().collect::<Vec<_>>(), ["f[0].row[1].part"]);
+    assert!(ov.values.contains_key("f[0].rows[1].b[0]"), "another subform whose name starts alike");
+}

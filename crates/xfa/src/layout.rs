@@ -248,12 +248,34 @@ pub fn instance_count(occur: &Occur, from_data: usize) -> usize {
 
 /// How many instances of `sf` the layout makes under the container at `parent_som`: its `occur`
 /// and the instances `data` holds ([`instance_count`]). The traversal counts them the same way.
-pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Subform, parent_som: &str, sib: usize) -> usize {
+///
+/// A section scripts add and take away ([`Subform::switched`]) occurs as often as the data holds it or,
+/// when it binds to no data node, as scripts left it (`counts`).
+pub(crate) fn subform_instances(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    counts: &std::collections::BTreeMap<String, usize>,
+    sf: &Subform,
+    parent_som: &str,
+    sib: usize,
+) -> usize {
+    if sf.switched {
+        let n = match counts.get(&section_key(parent_som, sf)) {
+            Some(n) => *n,
+            None => data.map_or(0, |d| crate::data::section_instances(tpl, d, sf, parent_som, sib)),
+        };
+        return n.min(sf.occur.max.unwrap_or(usize::MAX)).min(MAX_INSTANCES);
+    }
     if data.is_some_and(|d| crate::data::absent_in_data(tpl, d, sf, parent_som)) {
         return 0;
     }
     let from_data = data.map_or(0, |d| crate::data::data_instances(tpl, d, sf, parent_som, sib));
     instance_count(&sf.occur, from_data)
+}
+
+/// The key [`crate::Overrides::counts`] keeps the instances of `sf` under the container at `parent_som` by.
+pub(crate) fn section_key(parent_som: &str, sf: &Subform) -> String {
+    format!("{parent_som}.{}", sf.common.name.as_deref().unwrap_or_default())
 }
 
 /// Lay a template out, with the values and repeat counts of `data` (the `xfa:data` element).

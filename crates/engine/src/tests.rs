@@ -10768,6 +10768,102 @@ fn xfa_scripts_initialize_calculate_validate_toggle_and_add_rows() {
     assert!(!d2.dirty);
 }
 
+/// A form that shows a person's or a company's details once one is picked: its scripts add and take out the sections, a list
+/// inside is filled by the initialize script of the section just added, and a check box named like the node of the section
+/// it adds is no data of that section. All of it is there again when the file is reopened, and undo takes it back.
+#[test]
+fn xfa_scripts_switch_sections_and_fill_their_lists() {
+    const JS: &str = r#"<script contentType="application/x-javascript">"#;
+    let text = |name: &str| format!(r#"<field name="{name}" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#);
+    let part = |name: &str, bind: &str, inner: &str| format!(r#"<subform name="{name}" layout="tb"><occur min="0"/><bind {bind}/>{inner}</subform>"#);
+    let delivery = format!(
+        r#"<field name="delivery" w="2in" h="0.3in"><event activity="initialize">{JS}this.clearItems(); this.addItem("By mail", "mail"); this.addItem("In person", "hand");</script></event><ui><choiceList/></ui></field>"#
+    );
+    let xdp = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="kind" w="2in" h="0.3in"><event activity="change">{JS}
+if (this.parent._person.count > 0) this.parent._person.removeInstance(0);
+if (this.parent._company.count > 0) this.parent._company.removeInstance(0);
+if (this.rawValue == "P") this.parent._person.addInstance();
+if (this.rawValue == "C") this.parent._company.addInstance();
+</script></event><ui><choiceList/></ui><items><text>Person</text><text>Company</text></items><items save="1"><text>P</text><text>C</text></items></field>
+{}{}
+<field name="claim" w="2in" h="0.3in"><bind match="none"/><event activity="change">{JS}
+if (this.rawValue == 1) this.parent._claim_part.addInstance(); else this.parent._claim_part.removeInstance(0);
+</script></event><ui><checkButton/></ui><items><text>1</text><text>0</text></items></field>
+{}</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data></xfa:datasets></xdp:xdp>"#,
+        part("person", r#"match="dataRef" ref="$.person""#, &format!("{}{delivery}", text("first_name"))),
+        part("company", r#"match="none""#, &text("company_name")),
+        part("claim_part", r#"match="dataRef" ref="$.claim""#, &text("amount")),
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("switched.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+    let names = |s: &Session, id| s.get(id).unwrap().form.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    let set = |s: &mut Session, name: &str, value: FieldValue| {
+        s.apply(id, Edit::SetFieldValue { name: name.into(), value }).unwrap();
+        let out = s.take_js_output(id);
+        assert!(out.errors.is_empty(), "{name}: {out:?}");
+    };
+    let pick = |v: &str| FieldValue::Choice(vec![v.into()]);
+    assert_eq!(names(&s, id), ["kind", "claim"], "nothing picked yet");
+    set(&mut s, "kind", pick("P"));
+    assert_eq!(names(&s, id), ["kind", "first_name", "delivery", "claim"]);
+    s.undo(id).unwrap();
+    assert_eq!(names(&s, id), ["kind", "claim"]);
+    s.redo(id).unwrap();
+    set(&mut s, "first_name", FieldValue::Text("Jana".into()));
+    set(&mut s, "delivery", pick("hand"));
+    set(&mut s, "claim", FieldValue::Check(true));
+    set(&mut s, "amount", FieldValue::Text("1500".into()));
+    assert_eq!(names(&s, id), ["kind", "first_name", "delivery", "claim", "amount"]);
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    let field = |n: &str| s.get(again).unwrap().form.iter().find(|f| f.name == n).cloned().unwrap_or_else(|| panic!("no field {n}"));
+    assert_eq!(field("first_name").value, ["Jana"]);
+    assert_eq!((field("delivery").value, field("delivery").options.len()), (vec!["hand".to_string()], 2), "the list the script filled");
+    assert!(!field("claim").value.is_empty(), "the box that added the claim stays checked");
+    assert_eq!(field("amount").value, ["1500"]);
+    set(&mut s, "claim", FieldValue::Check(false));
+    set(&mut s, "kind", pick("C"));
+    assert_eq!(names(&s, id), ["kind", "company_name", "claim"], "the claim and the person are taken out");
+    set(&mut s, "kind", pick("P"));
+    let first = s.get(id).unwrap().form.iter().find(|f| f.name == "first_name").cloned().unwrap();
+    assert!(first.value.iter().all(String::is_empty), "what was filled in there went with it: {:?}", first.value);
+}
+
+/// Earlier versions wrote a field's value under the containers that bind to none, where nothing reads it. Opened, the form
+/// shows such a value and the section it is in, a value where the field binds wins over it, one that is only the
+/// template's default adds no section, and a value the user then clears doesn't come back.
+#[test]
+fn xfa_values_an_earlier_version_misplaced_are_shown_and_moved() {
+    let field = |name: &str, value: &str| format!(r#"<field name="{name}" w="2in" h="0.3in"><ui><textEdit/></ui>{value}</field>"#);
+    let part = |name: &str, inner: &str| {
+        format!(r#"<subform name="{name}" layout="tb"><occur min="0"/><bind match="dataRef" ref="$.{name}"/>{inner}</subform>"#)
+    };
+    let xdp = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="holder" layout="tb"><bind match="none"/>{}{}{}
+<field name="add" w="1in" h="0.3in"><event activity="click"><script contentType="application/x-javascript">this.parent._person.addInstance(); this.parent._company.addInstance();</script></event><ui><button/></ui></field>
+</subform></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><court>Brno</court><holder><court>Praha</court><person><surname>Jana</surname></person><company><country>CZ</country></company></holder></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+        field("court", ""),
+        part("person", &field("surname", "")),
+        part("company", &field("country", "<value><text>CZ</text></value>")),
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("misplaced.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).expect("opens");
+    let values = |s: &Session, id| s.get(id).unwrap().form.iter().map(|f| (f.name.clone(), f.value.concat())).collect::<Vec<_>>();
+    let pair = |n: &str, v: &str| (n.to_string(), v.to_string());
+    assert_eq!(values(&s, id), [pair("court", "Brno"), pair("surname", "Jana"), pair("add", "")]);
+    s.apply(id, Edit::SetFieldValue { name: "surname".into(), value: FieldValue::Text(String::new()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(values(&s, again), [pair("court", "Brno"), pair("surname", ""), pair("add", "")]);
+}
+
 #[test]
 fn xfa_inactive_containers_skip_events_until_reactivated() {
     let template = pdfcraft_xfa::fixtures::scripted_template()

@@ -227,7 +227,7 @@ fn to_js(n: &FormNode, tpl: &Template) -> XfaNode {
     fn trees<'a>(n: &'a FormNode, out: &mut HashMap<usize, &'a Arc<Props>>, depth: usize) {
         out.entry(Arc::as_ptr(&n.props) as usize).or_insert(&n.props);
         if depth <= 256 {
-            n.children.iter().for_each(|c| trees(c, out, depth + 1));
+            n.children.iter().chain(&n.dormant).for_each(|c| trees(c, out, depth + 1));
         }
     }
     let mut needed = HashMap::new();
@@ -285,6 +285,8 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         occur_max: n.occur_max,
         index: n.index,
         children: if depth > 256 { Vec::new() } else { n.children.iter().map(|c| to_js_with(c, copies, depth + 1)).collect() },
+        dormant: if depth > 256 { Vec::new() } else { n.dormant.iter().map(|c| to_js_with(c, copies, depth + 1)).collect() },
+        items: n.items.clone(),
         props: copies.get(&(Arc::as_ptr(&n.props) as usize)).cloned().unwrap_or_else(|| Arc::new(convert_props(&n.props))),
         formatted: n.display_picture.as_deref().and_then(|p| pdfcraft_xfa::formatted_value(p, &n.value)),
     }
@@ -437,6 +439,15 @@ fn split_instance(tpl: &Template, som: &str) -> Option<(pdfcraft_xfa::DataPath, 
     }
     let (name, index) = path.pop()?;
     Some((path, parent_som, name, index))
+}
+
+/// The SOM path of an instance of a section scripts add and take away, split into its parent's, its name
+/// and its index; `None` for any other subform.
+fn switched_instance(tpl: &Template, som: &str) -> Option<(String, String, usize)> {
+    pdfcraft_xfa::switched_section(tpl, som)?;
+    let (prefix, index) = indexed_som_tail(som)?;
+    let (parent, name) = prefix.rsplit_once('.').unwrap_or(("", prefix));
+    Some((parent.to_string(), name.to_string(), index))
 }
 
 /// The final layout index, which can differ from the index of the bound data node.
@@ -639,13 +650,20 @@ struct Runner<'a, 'b> {
     /// A field embedded in rich text (a floating field) took a new value since the form was
     /// last laid out: the text that shows it is laid out again when the event ends.
     embedded_changed: bool,
+    /// The SOM paths of instances scripts added whose initialize scripts are still to run.
+    added: std::collections::VecDeque<String>,
+    /// The initialize scripts of added instances are running (what they add waits its turn in `added`).
+    initializing: bool,
+    /// The widgets whose list of entries scripts changed since the form was last laid out: they still
+    /// offer the old entries, so their values wait for the new layout, which takes them from the data.
+    relisted: HashSet<String>,
 }
 
 impl<'a, 'b> Runner<'a, 'b> {
     /// A runner for one event on `doc` and its template, its scripts sharing `budget_ms`.
     fn new(doc: &'a mut pdfcraft_cos::Document, tpl: &'a Template, run: &'a mut XfaRun<'b>, budget_ms: u64) -> Self {
-        let data = pdfcraft_xfa::data_of(doc);
         let ov = pdfcraft_xfa::overrides(doc);
+        let data = pdfcraft_xfa::with_kept_apart(tpl, pdfcraft_xfa::data_of(doc), &ov);
         let budget_ms = budget_ms.saturating_mul(u64::from(run.time_scale));
         Runner {
             doc,
@@ -680,6 +698,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             changes: Changes::default(),
             numbered: HashSet::new(),
             embedded_changed: false,
+            added: std::collections::VecDeque::new(),
+            initializing: false,
+            relisted: HashSet::new(),
         }
     }
 
@@ -713,13 +734,45 @@ impl<'a, 'b> Runner<'a, 'b> {
         })
     }
 
+    /// Put `text`, the value of the object at `som`, at the data node `path`, or with the form when it is kept
+    /// apart from the data ([`pdfcraft_xfa::is_kept_apart`]).
+    fn write_value(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
+        let apart = pdfcraft_xfa::is_kept_apart(&path);
+        if apart {
+            self.ov_dirty |= self.ov.values.insert(som.to_string(), text.clone()).as_ref() != Some(&text);
+        }
+        let op = pdfcraft_xfa::DataOp::Value { path, text };
+        self.data.get_or_insert_with(Default::default).apply(&op);
+        if !apart {
+            self.pending.push(op);
+        }
+    }
+
+    /// Put the values an earlier version of PdfCraft wrote where nothing binds ([`pdfcraft_xfa::misplaced_values`]) at the
+    /// data nodes their fields bind to, so the form still shows them once it is laid out again.
+    fn move_misplaced_values(&mut self) {
+        let misplaced = self.data.as_ref().map(|d| pdfcraft_xfa::misplaced_values(self.tpl, d)).unwrap_or_default();
+        for m in misplaced {
+            let to = pdfcraft_xfa::data_path(self.tpl, &m.som);
+            self.write_value(&m.som, to, m.text);
+            // Emptied where it was: cleared by the user, it must not come back from there.
+            let clear = pdfcraft_xfa::DataOp::Value { path: m.from, text: String::new() };
+            if let Some(data) = self.data.as_mut() {
+                data.apply(&clear);
+            }
+            self.pending.push(clear);
+            self.relayout_owed = true;
+        }
+        if self.relayout_owed {
+            self.invalidate();
+        }
+    }
+
     /// Give the object at `som` the value `text` in the data and in the live form (refreshed
     /// in place, as the tree builder would set it; a value changes nothing else, so the tree
     /// is not rebuilt for it).
     fn value_op(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
-        let op = pdfcraft_xfa::DataOp::Value { path, text };
-        self.data.get_or_insert_with(Default::default).apply(&op);
-        self.pending.push(op);
+        self.write_value(som, path, text);
         // The value changes in the live form below: the scripts' copy is made again.
         self.js_root = None;
         let refreshed = match self.cached.as_mut() {
@@ -851,6 +904,8 @@ impl<'a, 'b> Runner<'a, 'b> {
                 // Read-only fields still take values from scripts (calculated totals are
                 // read-only); buttons and signatures hold none.
                 K::PushButton | K::Signature => continue,
+                // Nothing chosen, whether or not the list has an empty entry.
+                K::Combo | K::List if value.is_empty() => Vec::new(),
                 K::List if info.multi => value.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
                 _ => vec![value.to_string()],
             };
@@ -901,6 +956,8 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.console(r.warnings);
             wrote = true;
         }
+        let relisted = &self.relisted;
+        self.field_changes.retain(|name, _| !relisted.contains(name));
         if !self.field_changes.is_empty() {
             let changes: Vec<pdfcraft_forms::FieldChange> = std::mem::take(&mut self.field_changes)
                 .into_iter()
@@ -915,7 +972,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
         if wrote {
             // What the packet now holds (a value it could not take is reported above).
-            self.data = pdfcraft_xfa::data_of(self.doc);
+            self.data = pdfcraft_xfa::with_kept_apart(self.tpl, pdfcraft_xfa::data_of(self.doc), &self.ov);
             self.invalidate();
         }
         Ok(())
@@ -950,6 +1007,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         self.by_som = None;
         self.by_path = None;
         self.fields = None;
+        self.relisted.clear();
         self.invalidate();
         Ok(())
     }
@@ -987,7 +1045,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
             let path = pdfcraft_xfa::data_path(self.tpl, &som);
-            self.reset_data(path, text);
+            self.reset_data(&som, path, text);
         }
         // Names no widget answers to may still name a floating field (below).
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
@@ -1006,7 +1064,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);
-            self.reset_data(path, data_text(info));
+            self.reset_data(som, path, data_text(info));
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
@@ -1053,10 +1111,11 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// Put a reset's `text` in the data at `path`, unless it already holds it: a multi-select
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
-    fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
+    fn reset_data(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
             self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
-            self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
+            self.write_value(som, path, text);
+            self.invalidate();
             self.changes.values += 1;
         }
     }
@@ -1071,9 +1130,11 @@ impl<'a, 'b> Runner<'a, 'b> {
             let tpl = self.tpl;
             let live = self.live();
             for e in effects {
-                if let XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } = e
-                    && let Some((_, parent_som, name, _)) = split_instance(tpl, som)
-                {
+                let (XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som }) = e else { continue };
+                if let Some((parent_som, name, _)) = switched_instance(tpl, som) {
+                    let have = find_container(&live.root, &parent_som, 0).map_or(0, |p| p.children.iter().filter(|c| c.name == name).count());
+                    counts.entry((parent_som, name)).or_insert(have);
+                } else if let Some((_, parent_som, name, _)) = split_instance(tpl, som) {
                     let have = count_instances(tpl, &live.root, &parent_som, &name);
                     counts.entry((parent_som, name)).or_insert(have);
                 }
@@ -1113,6 +1174,21 @@ impl<'a, 'b> Runner<'a, 'b> {
                         relayout = true;
                     }
                 }
+                XfaEffect::SetItems { som, items } => {
+                    if self.ov.items.get(som) != Some(items) {
+                        self.ov.items.insert(som.clone(), items.clone());
+                        self.ov_dirty = true;
+                        if let Some(name) = self.by_som().get(som).cloned() {
+                            self.relisted.insert(name);
+                        }
+                        self.invalidate();
+                        relayout = true;
+                    }
+                }
+                XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } if switched_instance(self.tpl, som).is_some() => {
+                    self.switch_section(som, matches!(e, XfaEffect::AddInstance { .. }), &mut counts);
+                    relayout = true;
+                }
                 XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => {
                     let Some((parent, parent_som, name, index)) = split_instance(self.tpl, som) else {
                         // Its count lives in no data group named after it, and nowhere else yet.
@@ -1124,6 +1200,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                     if matches!(e, XfaEffect::AddInstance { .. }) {
                         counts.insert(key, have + 1);
                         self.data_op(pdfcraft_xfa::DataOp::Instances { parent, name, count: (index + 1).max(have + 1) });
+                        self.added.push_back(som.clone());
                     } else {
                         // The data holds every shown instance before one is taken out.
                         counts.insert(key, have.saturating_sub(1));
@@ -1131,9 +1208,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                         // SOM indexes after the removed instance shift down. A focus on
                         // the deleted instance itself must never reach its replacement.
                         if let Some((prefix, removed)) = indexed_som_tail(som) {
-                            for (_, target) in &mut self.focus_requests {
-                                shift_som_after_removal(target, prefix, removed);
-                            }
+                            self.instance_gone(prefix, removed);
                         }
                         let mut path = parent;
                         path.push((name, index));
@@ -1189,6 +1264,93 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
         }
         Ok(relayout)
+    }
+
+    /// Put the instance at `som` of a section scripts add and take away in the form, or take it out with
+    /// what was filled in there. `counts` holds the instances of each such section as the script's
+    /// effects so far leave them.
+    fn switch_section(&mut self, som: &str, add: bool, counts: &mut HashMap<(String, String), usize>) {
+        use pdfcraft_xfa::{DataOp, SwitchedSection};
+        let Some((parent_som, name, index)) = switched_instance(self.tpl, som) else { return };
+        let Some(section) = pdfcraft_xfa::switched_section(self.tpl, som) else { return };
+        let counted = format!("{parent_som}.{name}");
+        let have = counts.entry((parent_som, name)).or_insert(0);
+        let before = *have;
+        *have = if add { before.max(index).saturating_add(1) } else { before.saturating_sub(1) };
+        let now = *have;
+        match section {
+            SwitchedSection::Bound(mut path) => {
+                let Some((node, at)) = path.last().cloned() else { return };
+                let mut parent = path.clone();
+                parent.pop();
+                // The data holds every instance up to this one.
+                self.data_op(DataOp::Instances { parent, name: node, count: at.saturating_add(1) });
+                if !add {
+                    self.pending_removals.push((path.clone(), som.to_string()));
+                    self.data_op(DataOp::Remove(std::mem::take(&mut path)));
+                }
+            }
+            SwitchedSection::Unbound(paths) => {
+                if !add {
+                    // Last to first: taking one of several alike out moves the ones after it down.
+                    for path in paths.into_iter().rev() {
+                        if self.data.as_ref().is_some_and(|d| d.get(&path).is_some()) {
+                            self.data_op(DataOp::Remove(path));
+                        }
+                    }
+                    self.run.instances_removed.push(som.to_string());
+                }
+            }
+        }
+        if add {
+            self.added.push_back(som.to_string());
+        } else if let Some((prefix, removed)) = indexed_som_tail(som) {
+            self.instance_gone(prefix, removed);
+        }
+        // After the removal: the count kept is the section's, not one of its instances'.
+        if matches!(pdfcraft_xfa::switched_section(self.tpl, som), Some(SwitchedSection::Unbound(_)))
+            && self.ov.counts.insert(counted, now) != Some(now)
+        {
+            self.ov_dirty = true;
+        }
+        self.changes.rows += 1;
+        self.invalidate();
+    }
+
+    /// Instance `removed` of the subform at `prefix` was taken out: what is kept by SOM path follows.
+    fn instance_gone(&mut self, prefix: &str, removed: usize) {
+        for (_, target) in &mut self.focus_requests {
+            shift_som_after_removal(target, prefix, removed);
+        }
+        self.added = std::mem::take(&mut self.added)
+            .into_iter()
+            .filter_map(|som| {
+                let mut target = Some(som);
+                shift_som_after_removal(&mut target, prefix, removed);
+                target
+            })
+            .collect();
+        let before = self.ov.clone();
+        self.ov.instance_removed(prefix, removed);
+        self.ov_dirty |= self.ov != before;
+    }
+
+    /// Run the initialize scripts of the instances scripts added, those inside an instance before its
+    /// own, as on opening. An instance they add takes its turn after.
+    fn initialize_added(&mut self) -> Result<(), String> {
+        if self.initializing || self.added.is_empty() {
+            return Ok(());
+        }
+        self.initializing = true;
+        while let Some(som) = self.added.pop_front() {
+            let inside = |e: &ScriptEvent| e.som.strip_prefix(som.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
+            let events: Vec<ScriptEvent> = self.live().events.iter().filter(|e| e.activity == "initialize" && inside(e)).cloned().collect();
+            for ev in &children_first(events) {
+                self.run(ev, "")?;
+            }
+        }
+        self.initializing = false;
+        Ok(())
     }
 
     /// Run one event script against the form as it is now. `None`: it was skipped because
@@ -1262,12 +1424,11 @@ impl<'a, 'b> Runner<'a, 'b> {
         if let Some(e) = &o.error {
             self.error(format!("{} ({}): {e}", ev.som, ev.activity));
         }
-        if self.apply_effects(ev, &o.effects)? {
-            if self.defer_relayout {
-                self.relayout_owed = true;
-            } else {
-                self.relayout()?;
-            }
+        self.relayout_owed |= self.apply_effects(ev, &o.effects)?;
+        self.initialize_added()?;
+        if self.relayout_owed && !self.defer_relayout && !self.initializing {
+            self.relayout_owed = false;
+            self.relayout()?;
         }
         Ok(Some(o))
     }
@@ -1552,6 +1713,7 @@ pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mu
     // form was kept half initialized: a page its initialize scripts hide stayed open to typing
     // until the next opening hid it and reset its data.
     r.defer_relayout = true;
+    r.move_misplaced_values();
     let initialize = children_first(r.events_named("initialize"));
     for ev in &initialize {
         r.run(ev, "")?;

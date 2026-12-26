@@ -580,6 +580,11 @@ pub struct Subform {
     /// For an `unbound` subform: how many objects of each name it hands to the enclosing data
     /// scope, once for one instance of it (see `data::mark_bindings`). Empty otherwise.
     pub adopted: std::collections::HashMap<String, usize>,
+    /// A section the form's scripts add and take away: `occur min="0"` with no instance to begin
+    /// with, and a script that names its instance manager (`_name`). It occurs as often as the
+    /// data holds it or scripts added it, not at all until then ([`mark_switched`]). Without such
+    /// a script nothing could add it, so the layout shows it once to be filled in.
+    pub switched: bool,
 }
 
 impl Subform {
@@ -720,12 +725,25 @@ pub struct Field {
     /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
     /// (XFA 3.3 p. 194).
     pub data_unbound: bool,
+    /// A [`Self::data_unbound`] field whose name is also a data node some section binds to: a check box
+    /// `claim` next to a section bound to `$.claim`, which it adds and takes away. Written there, its
+    /// value would make the data hold the section, so it is kept with the form instead
+    /// ([`crate::Overrides::values`]). Set once the template is parsed (`data::mark_bindings`).
+    pub kept_apart: bool,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,
 }
 
 impl Field {
+    /// The field with the entries (saved value, shown text) scripts gave its list.
+    pub(crate) fn with_items(&self, items: &[(String, String)]) -> Field {
+        let mut f = self.clone();
+        f.items = items.iter().map(|(_, shown)| shown.clone()).collect();
+        f.item_values = items.iter().map(|(value, _)| value.clone()).collect();
+        f
+    }
+
     /// Whether data can fill the field: a nameless field or one bound with `match="none"` takes
     /// no part in data binding (XFA 3.3 p. 194), so its text is the template's.
     pub(crate) fn binds_data(&self) -> bool {
@@ -969,6 +987,9 @@ pub struct Template {
     /// form's names, which a walk along them relies on. Set once the template is parsed
     /// (`data::mark_bindings`).
     pub explicit_binds: bool,
+    /// How many instances scripts left of each [`Subform::switched`] section that binds to no data
+    /// node, by its SOM path without its own index ([`crate::Overrides::counts`]). Set for a layout.
+    pub counts: std::collections::BTreeMap<String, usize>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }
@@ -1010,4 +1031,78 @@ impl std::fmt::Debug for TemplateCache {
 pub enum PageRole {
     Number,
     Count,
+}
+
+/// Find the sections the form's scripts add and take away ([`Subform::switched`]): a script adds
+/// instances somewhere, and one names the section's instance manager.
+pub(crate) fn mark_switched(tpl: &mut Template) {
+    use std::collections::HashSet;
+    /// As deep as a template is read.
+    const MAX_DEPTH: usize = 64;
+    struct Found {
+        /// The words of every script that start with `_`, without it.
+        managers: HashSet<String>,
+        adds: bool,
+    }
+    impl Found {
+        fn read(&mut self, script: &str) {
+            for word in script.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')) {
+                if let Some(name) = word.strip_prefix('_').filter(|n| !n.is_empty()) {
+                    if !self.managers.contains(name) {
+                        self.managers.insert(name.to_string());
+                    }
+                } else if matches!(word, "addInstance" | "insertInstance" | "setInstances") {
+                    self.adds = true;
+                }
+            }
+        }
+        fn field(&mut self, f: &Field) {
+            f.scripts.iter().chain(&f.calculate).chain(&f.validate).for_each(|s| self.read(&s.text));
+        }
+        fn nodes(&mut self, nodes: &[Node], depth: usize) {
+            if depth > MAX_DEPTH {
+                return;
+            }
+            for n in nodes {
+                match n {
+                    Node::Subform(s) => self.subform(s, depth),
+                    Node::Area(a) => self.nodes(&a.children, depth + 1),
+                    Node::Field(f) => self.field(f),
+                    Node::ExclGroup(g) => {
+                        g.scripts.iter().for_each(|s| self.read(&s.text));
+                        g.fields.iter().for_each(|f| self.field(f));
+                    }
+                    Node::Draw(_) => {}
+                }
+            }
+        }
+        fn subform(&mut self, s: &Subform, depth: usize) {
+            s.scripts.iter().for_each(|s| self.read(&s.text));
+            s.script_objects.iter().for_each(|o| self.read(&o.text));
+            self.nodes(&s.children, depth + 1);
+        }
+    }
+    fn mark(nodes: &mut [Node], managers: &HashSet<String>, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        for n in nodes {
+            match n {
+                Node::Subform(s) => {
+                    s.switched = s.occur.min == 0 && s.occur.initial == 0 && s.common.name.as_ref().is_some_and(|name| managers.contains(name));
+                    mark(&mut s.children, managers, depth + 1);
+                }
+                Node::Area(a) => mark(&mut a.children, managers, depth + 1),
+                Node::Field(_) | Node::ExclGroup(_) | Node::Draw(_) => {}
+            }
+        }
+    }
+    let mut found = Found { managers: HashSet::new(), adds: false };
+    found.subform(&tpl.root, 0);
+    for area in tpl.root.page_set.iter().flat_map(|ps| &ps.areas) {
+        found.nodes(&area.items, 1);
+    }
+    if found.adds {
+        mark(&mut tpl.root.children, &found.managers, 1);
+    }
 }

@@ -255,7 +255,12 @@ pub fn read_values_with(doc: &Document, tpl: Option<&Template>, fields: &[FieldD
 /// shown in its own pattern; only fields the data mentions.
 fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> Vec<(String, FieldData)> {
     let Ok(Some(p)) = crate::read_packets(doc) else { return Vec::new() };
-    let Some(data) = parse_datasets(&p.xdp) else { return Vec::new() };
+    let data = parse_datasets(&p.xdp);
+    let data = match tpl {
+        Some(t) => super::with_kept_apart(t, data, &crate::overrides(doc)),
+        None => data,
+    };
+    let Some(data) = data else { return Vec::new() };
     let mut out = Vec::new();
     for f in fields {
         let som = som_of(doc, f);

@@ -17,6 +17,13 @@ impl Layouter<'_> {
         radio: Option<(&str, &str, Option<String>, bool)>,
         sib: usize,
     ) -> Result<(), XfaError> {
+        // The entries scripts gave this instance's list instead of the template's.
+        let relisted = self.overrides.filter(|ov| f.ui == Ui::ChoiceList && !ov.items.is_empty()).and_then(|ov| {
+            let name = f.common.name.as_deref().unwrap_or("field");
+            let som = if ctx.som.is_empty() { format!("{name}[{sib}]") } else { format!("{}.{name}[{sib}]", ctx.som) };
+            ov.items.get(&som).map(|items| f.with_items(items))
+        });
+        let f = relisted.as_ref().unwrap_or(f);
         if let Some(b) = &f.common.border
             && f.ui != Ui::Button
         {

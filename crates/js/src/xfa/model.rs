@@ -47,6 +47,13 @@ pub struct XfaNode {
     /// This instance's index among its same-named siblings.
     pub index: usize,
     pub children: Vec<XfaNode>,
+    /// Subforms: one copy of each child section the form's scripts add and take away (`occur min="0"`,
+    /// `_name.addInstance()`), as a new instance starts out, whether or not the form has one now. Not part
+    /// of the form: scripts can't reach what is in it.
+    pub dormant: Vec<XfaNode>,
+    /// Choice lists: the entries (saved value, shown text) a script gave the list; `None` while
+    /// they are the template's.
+    pub items: Option<Vec<(String, String)>>,
     /// Fields: the value shown in the field's display picture, what `formattedValue` reads;
     /// `None` when the picture doesn't change it (the raw value is read then).
     pub formatted: Option<String>,
@@ -107,6 +114,11 @@ pub enum XfaEffect {
     SetAccess {
         som: String,
         access: String,
+    },
+    /// The entries (saved value, shown text) a script left in a choice list.
+    SetItems {
+        som: String,
+        items: Vec<(String, String)>,
     },
     /// A new instance of a repeating subform, named by its own SOM (`…row[3]`).
     AddInstance {
@@ -233,6 +245,7 @@ pub(super) fn effect_key(e: &XfaEffect) -> Option<(u8, String)> {
         XfaEffect::SetValue { som, .. } => Some((0, som.clone())),
         XfaEffect::SetPresence { som, .. } => Some((1, som.clone())),
         XfaEffect::SetAccess { som, .. } => Some((2, som.clone())),
+        XfaEffect::SetItems { som, .. } => Some((3, som.clone())),
         _ => None,
     }
 }
@@ -244,6 +257,7 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
             som.len().saturating_add(s.len())
         }
         XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
+        XfaEffect::SetItems { som, items } => items.iter().fold(som.len(), |n, (v, t)| n.saturating_add(v.len()).saturating_add(t.len())),
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),

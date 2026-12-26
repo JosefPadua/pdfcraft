@@ -59,7 +59,20 @@ pub fn write_datasets_with(
     fields: &[FieldDatum],
     reuse: Option<ObjRef>,
 ) -> Result<DatasetsWrite, XfaError> {
-    let wants = with_template(doc, tpl, |t| wanted(doc, fields, t));
+    let (apart, wants): (Vec<Want>, Vec<Want>) =
+        with_template(doc, tpl, |t| wanted(doc, fields, t)).into_iter().partition(|w| super::is_kept_apart(&w.path));
+    if !apart.is_empty() {
+        let mut ov = crate::overrides(doc);
+        let before = ov.values.clone();
+        for w in apart {
+            if !w.text.is_empty() || ov.values.contains_key(&w.som) {
+                ov.values.insert(w.som, w.text);
+            }
+        }
+        if ov.values != before {
+            crate::set_overrides(doc, &ov)?;
+        }
+    }
     rewrite(doc, &[Op::Values(&wants)], reuse)
 }
 

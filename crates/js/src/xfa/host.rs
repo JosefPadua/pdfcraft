@@ -24,6 +24,8 @@ pub(crate) struct HNode {
     pub(crate) index: usize,
     pub(crate) parent: Option<usize>,
     pub(crate) children: Arc<[usize]>,
+    /// See [`XfaNode::dormant`]: never among `children`, so nothing finds them but what adds instances.
+    pub(crate) dormant: Arc<[usize]>,
     /// Removed by `removeInstance`: skipped everywhere.
     pub(crate) gone: bool,
     /// See [`XfaNode::formatted`]; dropped when a script sets the value, which it no longer shows.
@@ -31,10 +33,8 @@ pub(crate) struct HNode {
     /// See [`XfaNode::props`]; instances a script adds share their first instance's.
     pub(crate) props: std::sync::Arc<super::XfaProps>,
     /// A choice list's entries as a script's list methods leave them, one list per `<items>`;
-    /// `None` while they are as the template lists them. The hook for PdfCraft's choice-list
-    /// methods (`addItem`, `clearItems`; the Series 1 work, not on main yet), which will set it so
-    /// that the `items` property reads (see [`super::props::list_entries`]) agree with them.
-    /// Nothing sets it yet, so reads follow the template.
+    /// `None` while they are as the template lists them. The choice-list methods ([`super::choice`])
+    /// set it, so the `items` property reads (see [`super::props::list_entries`]) agree with them.
     pub(crate) items: Option<Vec<super::props::ItemList>>,
 }
 
@@ -69,6 +69,7 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         index: 0,
         parent: None,
         children: Arc::from([]),
+        dormant: Arc::from([]),
         gone: false,
         formatted: None,
         props: Arc::default(),
@@ -127,6 +128,8 @@ pub(crate) struct XHost {
     /// A hash of the form's structure (each node's SOM and kind): the engine a session keeps serves the next script while it is
     /// the same, the objects it built pointing at the same nodes.
     pub(crate) shape: u64,
+    /// Choice lists whose entries a list method changed, handed on as [`XfaEffect::SetItems`] when the script ends.
+    pub(crate) lists_changed: std::collections::BTreeSet<usize>,
 }
 
 /// See [`XHost::shape`].
@@ -191,6 +194,7 @@ impl XHost {
             loaded_bytes: 0,
             failed_objects: std::collections::HashMap::new(),
             shape,
+            lists_changed: std::collections::BTreeSet::new(),
         }
     }
 
@@ -336,6 +340,25 @@ impl XHost {
         }
     }
 
+    /// Hand on the lists the script changed, as they are now: one effect for each list whose field is still in the form.
+    pub(crate) fn push_changed_lists(&mut self) {
+        for i in std::mem::take(&mut self.lists_changed) {
+            let mut at = Some(i);
+            let mut depth = 0;
+            while let Some(n) = at.and_then(|i| self.nodes.get(i)).filter(|n| !n.gone && depth <= MAX_DEPTH) {
+                at = n.parent;
+                depth += 1;
+            }
+            // Something on the way up is gone: so is the field.
+            if at.is_some() {
+                continue;
+            }
+            let Some(som) = self.nodes.get(i).map(|n| n.som.to_string()) else { continue };
+            let items = super::choice::entries_as_kept(self, i);
+            self.push(XfaEffect::SetItems { som, items });
+        }
+    }
+
     /// What the limits left out.
     pub(crate) fn notes(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -422,10 +445,11 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         index: n.index,
         parent,
         children: Arc::from([]),
+        dormant: Arc::from([]),
         gone: false,
         formatted: n.formatted.as_deref().map(Arc::from),
         props: Arc::clone(&n.props),
-        items: None,
+        items: n.items.as_deref().map(super::props::kept_lists),
     });
     let mut kids = Vec::new();
     for c in &n.children {
@@ -433,8 +457,21 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
             kids.push(ci);
         }
     }
+    // After the children, and under no SOM of the form: nothing looked up by its path finds them.
+    let first = out.len();
+    let mut dormant = Vec::new();
+    for d in &n.dormant {
+        if let Some(di) = flatten(d, Some(idx), out, depth + 1) {
+            dormant.push(di);
+        }
+    }
+    if !dormant.is_empty() {
+        let nowhere: Arc<str> = "#dormant".into();
+        out.iter_mut().skip(first).for_each(|h| h.som = Arc::clone(&nowhere));
+    }
     if let Some(h) = out.get_mut(idx) {
         h.children = kids.into();
+        h.dormant = dormant.into();
     }
     Some(idx)
 }

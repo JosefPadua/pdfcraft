@@ -429,6 +429,19 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     ];
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
     for scope in scopes {
+        // The managers of the sections scripts add, there or not (`_name.addInstance()`).
+        let dormant: Vec<String> = {
+            let h = host(ctx)?.borrow();
+            h.nodes.get(scope).map(|n| n.dormant.iter().filter_map(|&d| h.nodes.get(d).map(|d| d.name.to_string())).collect()).unwrap_or_default()
+        };
+        for name in dormant {
+            let alias = format!("_{name}");
+            if is_identifier(&name) && !defined.contains(&alias) {
+                let im = instance_manager(ctx, scope, &name)?;
+                ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
+                defined.insert(alias);
+            }
+        }
         let kids: Vec<(usize, String, bool)> = {
             let h = host(ctx)?.borrow();
             h.nodes

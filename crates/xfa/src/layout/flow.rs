@@ -508,7 +508,7 @@ impl Layouter<'_> {
     /// ([`instance_count`]); one for anything else.
     pub(super) fn instances(&self, node: &Node, parent_som: &str, sib: usize) -> usize {
         let Node::Subform(sf) = node else { return 1 };
-        subform_instances(self.tpl, self.data, sf, parent_som, sib)
+        subform_instances(self.tpl, self.data, &self.tpl.counts, sf, parent_som, sib)
     }
 
     /// [`Self::instances`] for laying `node` out: the count every layout that repeats a subform

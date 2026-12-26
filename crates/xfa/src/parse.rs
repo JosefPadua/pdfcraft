@@ -894,6 +894,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
+        kept_apart: false,
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
@@ -1126,6 +1127,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         break_after_mode: break_mode("breakAfter", "after"),
         unbound: child(n, "bind").and_then(|b| b.attribute("match")).is_some_and(|m| m.trim() == "none"),
         adopted: Default::default(),
+        switched: false,
     }
 }
 
@@ -1463,8 +1465,10 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
         explicit_binds: false,
+        counts: Default::default(),
         cache: Default::default(),
     };
+    crate::model::mark_switched(&mut tpl);
     crate::data::mark_bindings(&mut tpl);
     crate::data::number_star_refs(&mut tpl);
     let mut paths = std::collections::BTreeSet::new();
