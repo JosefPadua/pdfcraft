@@ -14,8 +14,28 @@ pub struct MenuItem {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Prompt {
     Menu(Vec<MenuItem>),
-    Text { title: String, question: String, default: String, password: bool, label: String },
+    Text {
+        title: String,
+        question: String,
+        default: String,
+        password: bool,
+        label: String,
+    },
     Alert(crate::Message),
+    /// `app.execDialog`: the form's own dialog, answered as [`crate::dialog`] says.
+    Dialog(Box<crate::dialog::DialogSpec>),
+}
+
+impl Prompt {
+    /// Whether this is a question of its own: a dialog shown again goes on with the one already asked.
+    pub fn is_new(&self) -> bool {
+        !matches!(self, Prompt::Dialog(d) if d.again)
+    }
+
+    /// The longest answer taken.
+    fn answer_limit(&self) -> usize {
+        if matches!(self, Prompt::Dialog(_)) { 1024 * 1024 } else { 4096 }
+    }
 }
 pub enum InteractiveEvent {
     Prompt(Prompt, Sender<Option<String>>),
@@ -39,24 +59,25 @@ pub(crate) fn can_ask() -> bool {
     HOST.with(|h| h.borrow().as_ref().is_some_and(|(_, n)| *n < MAX_PROMPTS))
 }
 /// Charge one prompt to the invocation's budget: the channel to send it on, if the worker has one.
-fn reserve() -> JsResult<Option<Sender<InteractiveEvent>>> {
+fn reserve(new: bool) -> JsResult<Option<Sender<InteractiveEvent>>> {
     HOST.with(|h| {
         let mut h = h.borrow_mut();
         let Some((tx, n)) = h.as_mut() else { return Ok(None) };
-        if *n >= MAX_PROMPTS {
+        if new && *n >= MAX_PROMPTS {
             return Err(error("too many interactive prompts"));
         }
-        *n += 1;
+        *n += usize::from(new);
         Ok(Some(tx.clone()))
     })
 }
 /// Send a bounded prompt and await its reply, treating disconnect/timeout as cancellation.
 pub(crate) fn ask(prompt: Prompt) -> JsResult<Option<String>> {
-    let Some(sender) = reserve()? else { return Ok(None) };
+    let limit = prompt.answer_limit();
+    let Some(sender) = reserve(prompt.is_new())? else { return Ok(None) };
     let (tx, rx) = mpsc::channel();
     sender.send(InteractiveEvent::Prompt(prompt, tx)).map_err(|_| error("interactive host closed"))?;
     let answer = rx.recv_timeout(std::time::Duration::from_secs(300)).ok().flatten();
-    if answer.as_ref().is_some_and(|s| s.len() > 4096) {
+    if answer.as_ref().is_some_and(|s| s.len() > limit) {
         return Err(error("interactive response exceeds its limit"));
     }
     Ok(answer)
@@ -107,6 +128,12 @@ fn allowed(items: &[MenuItem], value: &str) -> bool {
 }
 /// Parse and display a bounded popup, returning null on cancel and refusing invalid host choices.
 pub(crate) fn popup_menu(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    menu_with(args, |prompt, _| ask(prompt), ctx)
+}
+/// How a prompt is asked: its answer, `None` when it was closed or nobody can be asked.
+pub(crate) type Ask = fn(Prompt, &mut Context) -> JsResult<Option<String>>;
+/// [`popup_menu`] asked with `ask`.
+pub(crate) fn menu_with(args: &[JsValue], ask: Ask, ctx: &mut Context) -> JsResult<JsValue> {
     let mut remaining = 1024;
     let mut items = Vec::new();
     for a in args {
@@ -115,17 +142,25 @@ pub(crate) fn popup_menu(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     // A menu with no items has nothing to pick: it answers null at once, without showing an empty
     // menu or using up a later menu's answer, but still counts toward the prompt limit (#2081).
     if items.is_empty() {
-        reserve()?;
+        reserve(true)?;
         return Ok(JsValue::null());
     }
-    match ask(Prompt::Menu(items.clone()))? {
+    match ask(Prompt::Menu(items.clone()), ctx)? {
         Some(answer) if allowed(&items, &answer) => Ok(s(&answer)),
         Some(_) => Err(error("invalid popup menu selection")),
         None => Ok(JsValue::null()),
     }
 }
+/// `app.execDialog(monitor)`: show the form's own dialog.
+pub(crate) fn exec_dialog(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::dialog::exec(args, |spec, _| ask(Prompt::Dialog(Box::new(spec))), ctx)
+}
 /// Read named or positional input parameters and return bounded text or null on cancellation.
 pub(crate) fn response(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    response_with(args, |prompt, _| ask(prompt), ctx)
+}
+/// [`response`] asked with `ask`.
+pub(crate) fn response_with(args: &[JsValue], ask: Ask, ctx: &mut Context) -> JsResult<JsValue> {
     let a = arg(args, 0);
     let (question, title, default, password, label) = if let Some(o) = a.as_object() {
         (
@@ -144,7 +179,7 @@ pub(crate) fn response(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
             response_text(&arg(args, 4), ctx)?,
         )
     };
-    Ok(ask(Prompt::Text { question, title, default, password, label })?.map_or_else(JsValue::null, |v| s(&v)))
+    Ok(ask(Prompt::Text { question, title, default, password, label }, ctx)?.map_or_else(JsValue::null, |v| s(&v)))
 }
 
 #[cfg(test)]

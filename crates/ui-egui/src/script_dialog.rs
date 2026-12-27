@@ -4,16 +4,24 @@ use crate::PdfCraftApp;
 use crate::workflows::js_ui::document_name;
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, Prompt, PromptChoice, StackDialog, StandardPrompt, dialog_id};
 use craft::ui::display::{Elide, Text};
+use craft::ui::form::FieldGroup;
+use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow, OpenSet};
+use craft::ui::pickers::Select;
 use craft::ui::runtime::frame;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use pdfcraft_engine::{
     DocId,
-    js::{InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, Outcome, PendingScript, Prompt as ScriptPrompt},
+    js::{
+        DialogControl, DialogElement, DialogSpec, InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, Outcome, PendingScript,
+        Prompt as ScriptPrompt,
+    },
 };
 use std::borrow::Cow;
 use std::sync::mpsc::{Sender, TryRecvError};
@@ -21,6 +29,8 @@ use std::time::{Duration, Instant};
 
 /// The most bytes a text answer may hold; a longer one is not accepted.
 const MAX_ANSWER_BYTES: usize = 4096;
+/// The most bytes a text field of a form's own dialog may hold.
+const MAX_DIALOG_TEXT_BYTES: usize = 64 * 1024;
 
 /// What the open prompt is, so its answer is taken as the right type and a cancellation gives the right reply.
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +164,8 @@ impl ItemSource<usize> for MenuTree<'_> {}
 enum Body {
     /// A text question; `text` is the answer being typed.
     Text { title: String, question: String, label: String, password: bool, text: String },
+    /// The form's own dialog, with the values as the user has set them.
+    Form(Box<DialogSpec>),
     /// A menu: only an enabled leaf answers.
     Menu { nodes: Vec<Node>, open: OpenSet<usize>, selection: Selection<usize> },
 }
@@ -176,6 +188,7 @@ impl ScriptPromptDialog {
                 flatten(&items, 0, &mut nodes);
                 Body::Menu { nodes, open: OpenSet::new(), selection: Selection::default() }
             }
+            ScriptPrompt::Dialog(spec) => Body::Form(spec),
             ScriptPrompt::Alert(_) => return None,
         };
         Some(ScriptPromptDialog { id: dialog_id(("script.prompt", run.0)), document, body })
@@ -194,6 +207,7 @@ impl StackDialog for ScriptPromptDialog {
         let mut prompt = match &*body {
             Body::Text { question, .. } => Prompt::new(caption(), question.clone()),
             Body::Menu { .. } => Prompt::new(caption(), String::new()),
+            Body::Form(spec) => Prompt::new(caption(), spec.title.clone()),
         };
         let accepts = matches!(body, Body::Text { .. });
         if let Body::Text { title, label, password, .. } = &*body {
@@ -211,10 +225,32 @@ impl StackDialog for ScriptPromptDialog {
             }
         }
         let mut answers = Vec::new();
-        if accepts {
-            answers.push(FooterButton::new(tl!("OK").to_string(), DialogRole::Accept));
+        // What each footer button answers a form's dialog with.
+        let mut actions = Vec::new();
+        if let Body::Form(spec) = &*body {
+            if asks_password(&spec.elements) {
+                prompt = prompt.tone(
+                    Tone::Warn,
+                    tl!("This request comes from the document, not PdfCraft. Only enter a password if you trust this document.").to_string(),
+                );
+            }
+            let named = |text: &str, own: &str| if text.is_empty() { own.to_string() } else { text.to_string() };
+            if let Some(text) = &spec.buttons.ok {
+                answers.push(FooterButton::new(named(text, tl!("OK")), DialogRole::Accept));
+                actions.push("ok");
+            }
+            if let Some(text) = &spec.buttons.other {
+                answers.push(FooterButton::new(named(text, tl!("Other")), DialogRole::Other));
+                actions.push("other");
+            }
+            let cancel = spec.buttons.cancel.as_deref().unwrap_or_default();
+            answers.push(FooterButton::new(named(cancel, tl!("Cancel")), DialogRole::Cancel));
+        } else {
+            if accepts {
+                answers.push(FooterButton::new(tl!("OK").to_string(), DialogRole::Accept));
+            }
+            answers.push(FooterButton::new(tl!("Cancel").to_string(), DialogRole::Cancel));
         }
-        answers.push(FooterButton::new(tl!("Cancel").to_string(), DialogRole::Cancel));
         let line = document_line(document);
         let mut chosen: Option<String> = None;
         // PLAN: the text field takes no initial-focus prop; the user clicks it or tabs to it.
@@ -230,6 +266,14 @@ impl StackDialog for ScriptPromptDialog {
                         } else {
                             field.show(ui);
                         }
+                    }
+                    Body::Form(spec) => {
+                        let mut done = Done::default();
+                        show_elements(ui, &mut spec.elements, &mut done);
+                        if let Some((group, id)) = done.radio {
+                            spec.choose_radio(&group, &id);
+                        }
+                        chosen = done.action.map(|action| spec.answer(&action));
                     }
                     Body::Menu { nodes, open, selection } => {
                         let shown = shown_nodes(nodes, open);
@@ -272,6 +316,12 @@ impl StackDialog for ScriptPromptDialog {
         if let Some(value) = chosen {
             return Some(DialogResult::Ok(Some(value)));
         }
+        if let Body::Form(spec) = &*body {
+            return out.picked.map(|at| match actions.get(at) {
+                Some(action) => DialogResult::Ok(Some(spec.answer(action))),
+                None => DialogResult::Cancel,
+            });
+        }
         match out.picked {
             Some(0) if accepts => match &*body {
                 Body::Text { text, .. } if text.len() <= MAX_ANSWER_BYTES => Some(DialogResult::Ok(Some(text.clone()))),
@@ -280,6 +330,122 @@ impl StackDialog for ScriptPromptDialog {
             Some(_) => Some(DialogResult::Cancel),
             None => None,
         }
+    }
+}
+
+/// What the user did in a form's dialog this pass.
+#[derive(Default)]
+struct Done {
+    /// The element whose script is to hear of it.
+    action: Option<String>,
+    /// The radio button chosen: its group and `item_id`.
+    radio: Option<(String, String)>,
+}
+
+/// Whether a form's dialog has a password field.
+fn asks_password(elements: &[DialogElement]) -> bool {
+    elements.iter().any(|e| match &e.control {
+        DialogControl::Edit { password, .. } => *password,
+        DialogControl::Group { children, .. } => asks_password(children),
+        _ => false,
+    })
+}
+
+/// Lists longer than this get a search field.
+const SEARCHED_ENTRIES: usize = 12;
+
+/// The elements of a form's dialog, one below the other. An element without a name of its own goes by the text before it.
+fn show_elements(ui: &mut egui::Ui, elements: &mut [DialogElement], done: &mut Done) {
+    let mut said = String::new();
+    for (at, e) in elements.iter_mut().enumerate() {
+        if !e.visible {
+            continue;
+        }
+        let name = match (&e.name, &said) {
+            (own, _) if !own.is_empty() => own.clone(),
+            (_, before) if !before.is_empty() => before.clone(),
+            _ => tl!("Answer").to_string(),
+        };
+        said.clear();
+        ui.push_id((at, &e.id), |ui| {
+            let mut changed = false;
+            match &mut e.control {
+                DialogControl::Group { framed, row, children } => {
+                    if *framed && !e.name.is_empty() {
+                        FieldGroup::new(e.name.clone()).show(ui, |ui, _| show_elements(ui, children, done));
+                    } else if *row {
+                        Row::new().show(ui, |ui, _| show_elements(ui, children, done));
+                    } else {
+                        show_elements(ui, children, done);
+                    }
+                }
+                DialogControl::Label(text) => {
+                    Text::new(text.clone()).show(ui);
+                    said = text.clone();
+                }
+                DialogControl::Edit { text, multiline, password, readonly } => {
+                    let mut field = TextField::new(name, Bind::bound(text)).limit(MAX_DIALOG_TEXT_BYTES).enabled(e.enabled && !*readonly);
+                    if *multiline {
+                        field = field.lines(4);
+                    }
+                    let out = if *password { field.masked().show(ui) } else { field.show(ui) };
+                    changed = out.text_lost_focus && !*readonly;
+                }
+                DialogControl::Check(on) => {
+                    let was = *on;
+                    Checkbox::new(Bind::bound(on)).label(name).enabled(e.enabled).show(ui);
+                    changed = *on != was;
+                }
+                DialogControl::Radio { group, on } => {
+                    let was = *on;
+                    RadioGroup::new(name.clone(), Bind::bound(on)).show(ui, |ui, _| {
+                        Radio::new(true).label(name.clone()).enabled(e.enabled).show(ui);
+                    });
+                    if *on && !was {
+                        done.radio = Some((group.clone(), e.id.clone()));
+                        changed = true;
+                    }
+                }
+                DialogControl::List { items, multiple: true, .. } => {
+                    Text::new(name).show(ui);
+                    for item in items {
+                        if item.group {
+                            Text::new(item.label.clone()).show(ui);
+                        } else {
+                            let was = item.selected;
+                            Checkbox::new(Bind::bound(&mut item.selected)).label(item.label.clone()).enabled(e.enabled).show(ui);
+                            changed |= item.selected != was;
+                        }
+                    }
+                }
+                DialogControl::List { items, .. } => {
+                    let entries: Vec<Entry<usize>> = items
+                        .iter()
+                        .enumerate()
+                        .map(|(at, item)| if item.group { Entry::heading(item.label.clone()) } else { Entry::new(at, item.label.clone()) })
+                        .collect();
+                    // No entry has this place: nothing is chosen yet.
+                    let current = items.iter().position(|i| i.selected).unwrap_or(usize::MAX);
+                    let mut select = Select::new(name, Bind::given(current), &entries).enabled(e.enabled);
+                    if items.len() > SEARCHED_ENTRIES {
+                        select = select.searchable();
+                    }
+                    if let Some(picked) = select.show(ui).value().copied()
+                        && picked != current
+                    {
+                        for (at, item) in items.iter_mut().enumerate() {
+                            item.selected = at == picked;
+                        }
+                        changed = true;
+                    }
+                }
+                DialogControl::Button => changed = Button::new(name).enabled(e.enabled).show(ui).clicked(),
+                DialogControl::Gap => {}
+            }
+            if changed && e.notifies {
+                done.action = Some(e.id.clone());
+            }
+        });
     }
 }
 

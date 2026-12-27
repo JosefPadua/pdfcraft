@@ -943,8 +943,30 @@ fn parse_script_objects(n: XmlNode, warnings: &mut Vec<String>) -> Vec<ScriptObj
                 out.push(ScriptObject { name: name.to_string(), text: text.into() });
             }
         }
+        out.extend(vars.children().filter(|v| v.is_element()).filter_map(parse_variable).take(512));
     }
     out
+}
+
+/// A named value under `<variables>` (`<text name="rate">0.1</text>`), which scripts read and set as `rate.value`: an object
+/// declaring `value`, so it is reached, hidden and kept as the script objects are.
+fn parse_variable(v: XmlNode) -> Option<ScriptObject> {
+    let name = v.attribute("name").map(str::trim).filter(|n| is_js_identifier(n))?;
+    let number = match v.tag_name().name() {
+        "text" | "date" | "time" | "dateTime" | "exData" => false,
+        "integer" | "decimal" | "float" | "boolean" => true,
+        _ => return None,
+    };
+    let text = text_of(v);
+    if text.len() > MAX_SCRIPT_OBJECT_TEXT {
+        return None;
+    }
+    let value = match text.trim().parse::<f64>() {
+        Ok(n) if number && n.is_finite() => n.to_string(),
+        // A Rust string literal's escapes (`\n`, `\"`, `\u{2028}`) are JavaScript's too.
+        _ => format!("{text:?}"),
+    };
+    Some(ScriptObject { name: name.to_string(), text: format!("var value = {value};\nfunction toString() {{ return String(value); }}").into() })
 }
 
 /// The longest script object read (a form's libraries reach a few hundred KiB).

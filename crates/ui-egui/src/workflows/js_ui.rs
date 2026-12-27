@@ -208,7 +208,11 @@ impl PdfCraftApp {
                         self.save_view(ctx, i, crate::SaveTarget::As);
                     }
                 }
-                Request::OpenAttachment { name, open } => self.open_script_attachment(ctx, id, &name, open),
+                Request::OpenAttachment { name, open: false, contents: Some(bytes) } => {
+                    let source = self.session.get(id).and_then(|d| d.path.clone());
+                    self.save_attachment_as(&name, bytes.to_vec(), source);
+                }
+                Request::OpenAttachment { name, open, .. } => self.open_script_attachment(ctx, id, &name, open),
                 Request::ShowPanel(p) => {
                     let panel = match p {
                         Panel::Bookmarks => crate::RightPanel::Bookmarks,

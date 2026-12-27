@@ -380,6 +380,8 @@ pub enum Request {
     OpenAttachment {
         name: String,
         open: bool,
+        /// What the file held when it was asked for, when the script changed or removed it afterwards.
+        contents: Option<std::sync::Arc<[u8]>>,
     },
     /// `app.execMenuItem("ShowHide…")`: show the side panel, or hide it when it is showing.
     ShowPanel(Panel),

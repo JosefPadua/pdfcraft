@@ -8914,6 +8914,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
     let mut stopped = crate::xfa::XfaRun {
         page_count: 1,
         data_objects: Default::default(),
+        written: Default::default(),
         out: &mut out,
         datasets: None,
         ran_away: true,
@@ -8929,6 +8930,7 @@ fn on_changes_notes_only_the_exits_that_ran() {
     let mut running = crate::xfa::XfaRun {
         page_count: 1,
         data_objects: Default::default(),
+        written: Default::default(),
         out: &mut out,
         datasets: None,
         ran_away: false,
@@ -14354,7 +14356,11 @@ fn run_javascript_runs_xfa_click_scripts_only_for_buttons() {
     let id = s.open("guide.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
     s.take_js_output(id);
     let o = s.run_javascript(id, "", Some("guide")).unwrap();
-    assert_eq!(o.requests, [pdfcraft_js::Request::OpenAttachment { name: "Guide.pdf".into(), open: true }], "the button's click: {o:?}");
+    assert_eq!(
+        o.requests,
+        [pdfcraft_js::Request::OpenAttachment { name: "Guide.pdf".into(), open: true, contents: None }],
+        "the button's click: {o:?}"
+    );
     let o = s.run_javascript(id, "", Some("note")).unwrap();
     assert!(o.requests.is_empty(), "a text field's click script doesn't run here: {o:?}");
 }
@@ -14381,11 +14387,66 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     s.take_js_output(id);
     s.apply(id, Edit::XfaEvent { som: "form[0].guide[0]".into(), activity: "click".into() }).unwrap();
     let out = s.take_js_output(id);
-    assert_eq!(out.requests, [pdfcraft_js::Request::OpenAttachment { name: "Guide.pdf".into(), open: true }], "{out:?}");
+    assert_eq!(out.requests, [pdfcraft_js::Request::OpenAttachment { name: "Guide.pdf".into(), open: true, contents: None }], "{out:?}");
     s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("x".into()) }).unwrap();
     let out = s.take_js_output(id);
     assert!(out.requests.is_empty(), "only a click opens a file: {out:?}");
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
+}
+
+/// A form that checks itself keeps the result as an attached file: the button's click writes it with the document (undo
+/// takes it back), replaces the last one, and only a click may. Its rates are text variables (`<text name="rate">`).
+#[test]
+fn an_xfa_button_attaches_the_file_its_script_writes() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <variables><text name="rate">0.25</text><integer name="step">2</integer><text name="note">a "quoted"
+line</text></variables>
+ <field name="base" w="2in" h="0.3in"><ui><numericEdit/></ui><value><float>1000</float></value></field>
+ <field name="due" w="2in" h="0.3in"><ui><numericEdit/></ui>
+  <calculate><script contentType="application/x-javascript">base.rawValue * parseFloat(rate.value) + step.value + 1</script></calculate></field>
+ <field name="said" w="4in" h="0.3in"><ui><textEdit/></ui>
+  <calculate><script contentType="application/x-javascript">note.value.length + "/" + rate</script></calculate></field>
+ <field name="check" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Check</text></value></caption>
+  <event activity="click"><script contentType="application/x-javascript">event.target.removeDataObject("Result.xml");
+event.target.createDataObject("Result.xml", "&lt;due>" + due.rawValue + "&lt;/due>");
+event.target.exportDataObject("Result.xml");</script></event></field>
+ <field name="typed" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <event activity="exit"><script contentType="application/x-javascript">event.target.createDataObject("Other.txt", "x");</script></event></field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("check.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let out = s.take_js_output(id);
+    assert!(out.errors.is_empty(), "{:?}", out.errors);
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.join("");
+    assert_eq!(value(&s, "due"), "253");
+    assert_eq!(value(&s, "said"), "15/0.25");
+    let files = |s: &Session| s.get(id).unwrap().info.attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>();
+    assert!(files(&s).is_empty());
+    for _ in 0..2 {
+        s.apply(id, Edit::XfaEvent { som: "form[0].check[0]".into(), activity: "click".into() }).unwrap();
+        let out = s.take_js_output(id);
+        assert!(out.errors.is_empty(), "{:?}", out.errors);
+        assert_eq!(
+            out.requests,
+            [pdfcraft_js::Request::OpenAttachment { name: "Result.xml".into(), open: false, contents: Some(b"<due>253</due>"[..].into()) }]
+        );
+        assert_eq!(files(&s), ["Result.xml"], "the last result is replaced");
+    }
+    s.apply(id, Edit::SetFieldValue { name: "typed".into(), value: FieldValue::Text("x".into()) }).unwrap();
+    let out = s.take_js_output(id);
+    assert!(out.console.iter().any(|c| c.contains("change the attached files")), "{:?}", out.console);
+    assert_eq!(files(&s), ["Result.xml"], "only a click attaches a file");
+    for _ in 0..3 {
+        s.undo(id).unwrap();
+    }
+    assert!(files(&s).is_empty(), "undone with the click");
 }
 
 /// In a two-page XFA form a button's click script sees the bare `event` as another viewer

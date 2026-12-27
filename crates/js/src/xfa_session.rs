@@ -255,7 +255,8 @@ mod native {
                         let asked = Instant::now();
                         let (give, given) = channel();
                         let sent = prompts.as_ref().is_some_and(|(p, asked)| {
-                            asked.fetch_add(1, Ordering::Relaxed) < MAX_PROMPTS && p.send(InteractiveEvent::Prompt(prompt, give)).is_ok()
+                            (!prompt.is_new() || asked.fetch_add(1, Ordering::Relaxed) < MAX_PROMPTS)
+                                && p.send(InteractiveEvent::Prompt(prompt, give)).is_ok()
                         });
                         let reply = if sent { given.recv_timeout(PROMPT_LIMIT).ok().flatten() } else { None };
                         // The script's own wait may have ended first: then it took the default.

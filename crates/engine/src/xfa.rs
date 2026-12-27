@@ -58,6 +58,7 @@ fn click_only(e: &XfaEffect) -> Option<&'static str> {
         XfaEffect::SaveAs => Some("save"),
         XfaEffect::LaunchUrl(_) => Some("open a link"),
         XfaEffect::OpenAttachment { .. } => Some("open an attached file"),
+        XfaEffect::SetAttachment { .. } | XfaEffect::RemoveAttachment { .. } => Some("change the attached files"),
         XfaEffect::ShowPanel(_) => Some("show a side panel"),
         XfaEffect::SetFocus(_) => Some("move the focus"),
         _ => None,
@@ -138,6 +139,8 @@ pub(crate) struct XfaRun<'a> {
     pub page_count: usize,
     /// The document's embedded files, for `event.target.dataObjects`.
     pub data_objects: std::sync::Arc<[pdfcraft_js::DataObjectInfo]>,
+    /// What the attached files this run's scripts wrote hold, by name.
+    pub written: HashMap<String, Arc<[u8]>>,
     pub out: &'a mut JsOutput,
     /// The datasets stream this edit already wrote, replaced in place by later writes.
     pub datasets: Option<pdfcraft_cos::ObjRef>,
@@ -1245,7 +1248,13 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::Print => self.run.out.requests.push(Request::Print),
                 XfaEffect::SaveAs => self.run.out.requests.push(Request::SaveAs),
                 XfaEffect::LaunchUrl(u) => self.run.out.requests.push(Request::LaunchUrl(u.clone())),
-                XfaEffect::OpenAttachment { name, open } => self.run.out.requests.push(Request::OpenAttachment { name: name.clone(), open: *open }),
+                XfaEffect::OpenAttachment { name, open } => {
+                    // As the file is now: a script may take it out again once it asked for it.
+                    let contents = self.run.written.get(name).cloned();
+                    self.run.out.requests.push(Request::OpenAttachment { name: name.clone(), open: *open, contents });
+                }
+                XfaEffect::SetAttachment { name, bytes, mime } => self.set_attachment(name, Some((Arc::clone(bytes), mime.as_deref()))),
+                XfaEffect::RemoveAttachment { name } => self.set_attachment(name, None),
                 XfaEffect::ShowPanel(p) => self.run.out.requests.push(Request::ShowPanel(*p)),
                 XfaEffect::SetFocus(som) => {
                     self.focus_requests.push((self.run.out.requests.len(), Some(som.clone())));
@@ -1264,6 +1273,29 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
         }
         Ok(relayout)
+    }
+
+    /// Give the attached file `name` the contents and type a script wrote (replacing the file of that name), or take it out.
+    fn set_attachment(&mut self, name: &str, file: Option<(Arc<[u8]>, Option<&str>)>) {
+        if pdfcraft_organize::attachment_keys(self.doc).iter().any(|k| k == name)
+            && let Err(e) = pdfcraft_organize::delete_attachment(self.doc, name)
+        {
+            self.run.out.errors.push(format!("{name}: {e}"));
+            return;
+        }
+        if let Some((bytes, mime)) = file {
+            let mime = mime.or_else(|| pdfcraft_organize::mime_for_name(name));
+            if let Err(e) = pdfcraft_organize::add_attachment(self.doc, name, &bytes, None, mime, None) {
+                self.run.out.errors.push(format!("{name}: {e}"));
+            }
+            self.run.written.insert(name.to_string(), bytes);
+        } else {
+            self.run.written.remove(name);
+        }
+        // The event's later scripts see the files as they are now, and the document's list of them is read again.
+        self.run.data_objects = crate::js::data_objects(self.doc).0;
+        self.session = None;
+        self.run.relaid = true;
     }
 
     /// Put the instance at `som` of a section scripts add and take away in the form, or take it out with

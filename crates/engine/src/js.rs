@@ -2137,6 +2137,7 @@ impl Session {
         result
     }
 }
+pub use pdfcraft_js::dialog::{DialogControl, DialogElement, DialogSpec};
 pub use pdfcraft_js::interaction::{InteractiveEvent, MenuItem, Prompt};
 impl Session {
     /// Supply current viewer state for script getters, clamping invalid zoom to the supported range.

@@ -953,6 +953,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let mut run = xfa::XfaRun {
                 page_count: cx.pages,
                 data_objects: crate::js::data_objects(doc).0,
+                written: Default::default(),
                 out: &mut cx.xfa_out,
                 datasets: cx.xfa_datasets,
                 ran_away: false,

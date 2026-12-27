@@ -43,9 +43,15 @@ fn sink_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
         return Ok(JsValue::undefined());
     }
     match text(&key, ctx)?.as_str() {
-        "value" | "toString" | "valueOf" => Ok(s("")),
+        "value" => Ok(s("")),
+        // Made text (`"a" + node.editValue`), it is empty, not an error.
+        "toString" | "valueOf" => Ok(function(ctx, NativeFunction::from_fn_ptr(empty_text)).into()),
         _ => sink(ctx),
     }
+}
+
+fn empty_text(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Ok(s(""))
 }
 
 fn sink_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
@@ -359,6 +365,7 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
                 // only stands in for (an object called `layout`)
                 None => match super::objects::child_object(ctx, idx, other)? {
                     v if !v.is_undefined() => v,
+                    _ if other == "editValue" => s(&choice::edit_value(&mut host(ctx)?.borrow_mut(), idx)),
                     _ if SINK_MEMBERS.contains(&other) => sink(ctx)?,
                     _ => JsValue::undefined(),
                 },
@@ -440,7 +447,6 @@ const SINK_MEMBERS: &[&str] = &[
     "colSpan",
     "dataNode",
     "defaultValue",
-    "editValue",
     "selectedIndex",
     "event",
     "traversal",

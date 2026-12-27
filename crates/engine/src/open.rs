@@ -232,6 +232,7 @@ impl Session {
                         let mut run = xfa::XfaRun {
                             page_count: pages,
                             data_objects,
+                            written: Default::default(),
                             out: &mut script_output,
                             datasets: None,
                             ran_away: false,

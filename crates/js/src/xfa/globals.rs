@@ -4,6 +4,8 @@ use super::host::host;
 use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
 use super::nodes::{node_index, node_object, noop, resolve_som, resolver, sink};
+use crate::interaction::Prompt;
+
 use super::{
     Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
     printf, printx, s, scand, text,
@@ -146,9 +148,38 @@ fn console_println(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
     Ok(JsValue::undefined())
 }
 
-/// `xfa.host.response(…)` and `app.response(…)`: always return `null`, as for a canceled dialog.
-fn response(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-    Ok(JsValue::null())
+/// Ask the user `prompt`: the next of the event's answers (headless runs), else the user when the viewer can ask; `None`
+/// when it was closed or nobody can be asked.
+fn ask(prompt: Prompt, ctx: &mut Context) -> JsResult<Option<String>> {
+    let given = host(ctx)?.borrow_mut().next_answer();
+    match given {
+        Some(answer) => Ok(answer),
+        None if !prompt.is_new() || crate::interaction::can_ask() => crate::interaction::ask(prompt),
+        None => Ok(None),
+    }
+}
+
+/// `xfa.host.response(question, title, default, password)`: the text the user typed, null when they cancelled.
+fn host_response(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let line = |i: usize, ctx: &mut Context| text(&arg(args, i), ctx).map(super::model::clip);
+    let (question, title, default) = (line(0, ctx)?, line(1, ctx)?, line(2, ctx)?);
+    let prompt = Prompt::Text { question, title, default, password: arg(args, 3).to_boolean(), label: String::new() };
+    Ok(ask(prompt, ctx)?.map_or_else(JsValue::null, |v| s(&v)))
+}
+
+/// `app.response(cQuestion, cTitle, cDefault, bPassword, cLabel)`.
+fn app_response(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::interaction::response_with(args, ask, ctx)
+}
+
+/// `app.popUpMenuEx(…)`.
+fn app_menu(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::interaction::menu_with(args, ask, ctx)
+}
+
+/// `app.execDialog(monitor)`.
+fn app_exec_dialog(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::dialog::exec(args, |spec, ctx| ask(Prompt::Dialog(Box::new(spec)), ctx), ctx)
 }
 
 /// `xfa.layout.page(…)`: the current page, 1-based, whatever the argument.
@@ -212,7 +243,7 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
 /// `resolveNode` and more; `xfa.event`'s target is that node and its name the XFA event name), a
 /// separate global `event` named as [`field_event`] gives, whose target is a document offering
-/// `numPages` and `exportDataObject`, `app`, `console`, `util`, and the nodes in scope by name,
+/// `numPages` and the attached files (`exportDataObject`, `createDataObject`, …), `app`, `console`, `util`, and the nodes in scope by name,
 /// with `_name` for each repeatable one's instance manager.
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
@@ -225,7 +256,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(beep), js_string!("beep"), 1)
         .function(NativeFunction::from_fn_ptr(goto_url), js_string!("gotoURL"), 2)
         .function(NativeFunction::from_fn_ptr(set_focus), js_string!("setFocus"), 1)
-        .function(NativeFunction::from_fn_ptr(response), js_string!("response"), 4)
+        .function(NativeFunction::from_fn_ptr(host_response), js_string!("response"), 4)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("openList"), 1)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("exportData"), 2)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("importData"), 1)
@@ -273,6 +304,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let attached = function(ctx, NativeFunction::from_fn_ptr(data_objects));
     let acrobat_doc = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
+        .function(NativeFunction::from_fn_ptr(super::attachments::create), js_string!("createDataObject"), 4)
+        .function(NativeFunction::from_fn_ptr(super::attachments::contents), js_string!("getDataObjectContents"), 2)
+        .function(NativeFunction::from_fn_ptr(super::attachments::set_contents), js_string!("setDataObjectContents"), 3)
+        .function(NativeFunction::from_fn_ptr(super::attachments::remove), js_string!("removeDataObject"), 1)
         .accessor(js_string!("numPages"), Some(page_count), None, rw)
         .accessor(js_string!("dataObjects"), Some(attached), None, rw)
         .build();
@@ -328,7 +363,9 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .accessor(js_string!("runtimeHighlight"), Some(highlight_get), Some(highlight_set), rw)
         .function(NativeFunction::from_fn_ptr(app_alert), js_string!("alert"), 4)
         .function(NativeFunction::from_fn_ptr(beep), js_string!("beep"), 1)
-        .function(NativeFunction::from_fn_ptr(response), js_string!("response"), 1)
+        .function(NativeFunction::from_fn_ptr(app_response), js_string!("response"), 1)
+        .function(NativeFunction::from_fn_ptr(app_menu), js_string!("popUpMenuEx"), 0)
+        .function(NativeFunction::from_fn_ptr(app_exec_dialog), js_string!("execDialog"), 1)
         .function(NativeFunction::from_fn_ptr(goto_url), js_string!("launchURL"), 2)
         .function(NativeFunction::from_fn_ptr(exec_menu_item), js_string!("execMenuItem"), 1)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("setTimeOut"), 2)
@@ -354,6 +391,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(printd), js_string!("printd"), 2)
         .function(NativeFunction::from_fn_ptr(printx), js_string!("printx"), 2)
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
+        .function(NativeFunction::from_fn_ptr(super::attachments::stream_from_string), js_string!("streamFromString"), 2)
+        .function(NativeFunction::from_fn_ptr(super::attachments::string_from_stream), js_string!("stringFromStream"), 2)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
     // Unqualified names: the current node's children, its siblings, then each ancestor's

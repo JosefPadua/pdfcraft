@@ -469,6 +469,8 @@ fn choice_list_methods_read_and_change_the_items() {
             "xfa.resolveNode('size').boundItem('M') + ',' + xfa.resolveNode('size').getSaveItem(0) + ',' + xfa.resolveNode('size').selectedIndex",
             "M,S,-1",
         ),
+        // for typing, a list shows the selected entry's text, any other field its value
+        ("this.editValue + ',' + xfa.resolveNode('size').editValue + ',' + (this.selectedIndex = 0, this.editValue)", "France,,Canada"),
         // a field that is not a choice list has no length
         ("typeof xfa.resolveNode('note').length", "undefined"),
     ];

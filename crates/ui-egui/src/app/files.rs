@@ -583,23 +583,33 @@ impl PdfCraftApp {
                 }
             }
             (Ok(bytes), _) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                self.pick_first(PickRequest::save("attachment").file_name(safe_file_name(&att.name, "attachment")), None, move |app, _, path| {
-                    match app.host.files().write(&path, &bytes, craft::host::WriteIntent::SaveAs) {
-                        Ok(taken_by_host) => {
-                            // Windows: the file keeps the document's Mark-of-the-Web (#3990). Best
-                            // effort: a volume without alternate data streams can't carry it.
-                            if !taken_by_host {
-                                let _ = pdfcraft_platform::zone::mark_from(&path, source.as_deref().map(std::path::Path::new));
-                            }
-                            app.notify_fmt("Saved {name}", &[("name", &path.display().to_string())])
-                        }
-                        Err(e) => app.notify_fmt("Couldn't save: {e}", &[("e", &e.to_string())]),
-                    }
-                });
                 #[cfg(target_arch = "wasm32")]
-                self.notify_fmt("Downloading attachments on the web arrives with M3.10 ({n} bytes ready)", &[("n", &bytes.len().to_string())]);
+                let source = None;
+                self.save_attachment_as(&att.name, bytes, source);
             }
+        }
+    }
+
+    /// Ask where to save `bytes`, the attached file `name` of the document at `source`.
+    pub(crate) fn save_attachment_as(&mut self, name: &str, bytes: Vec<u8>, source: Option<String>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pick_first(PickRequest::save("attachment").file_name(safe_file_name(name, "attachment")), None, move |app, _, path| {
+            match app.host.files().write(&path, &bytes, craft::host::WriteIntent::SaveAs) {
+                Ok(taken_by_host) => {
+                    // Windows: the file keeps the document's Mark-of-the-Web (#3990). Best
+                    // effort: a volume without alternate data streams can't carry it.
+                    if !taken_by_host {
+                        let _ = pdfcraft_platform::zone::mark_from(&path, source.as_deref().map(std::path::Path::new));
+                    }
+                    app.notify_fmt("Saved {name}", &[("name", &path.display().to_string())])
+                }
+                Err(e) => app.notify_fmt("Couldn't save: {e}", &[("e", &e.to_string())]),
+            }
+        });
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (name, source);
+            self.notify_fmt("Downloading attachments on the web arrives with M3.10 ({n} bytes ready)", &[("n", &bytes.len().to_string())]);
         }
     }
 

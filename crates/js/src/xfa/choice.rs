@@ -132,6 +132,13 @@ pub(crate) fn selected_index(h: &mut XHost, node: usize) -> Option<i64> {
     Some(at.map_or(-1, |i| i as i64))
 }
 
+/// `editValue`: the value as the field shows it for typing: for a choice list what the selected entry shows, else the value.
+pub(crate) fn edit_value(h: &mut XHost, node: usize) -> String {
+    let at = selected_index(h, node).and_then(|i| usize::try_from(i).ok());
+    let shown = at.and_then(|i| list_text(h, node, which(h, node).0, i));
+    shown.unwrap_or_else(|| h.nodes.get(node).map(|n| n.value.clone()).unwrap_or_default())
+}
+
 /// `selectedIndex = i`: the field's value becomes what entry `i` saves, or nothing for -1; an index no entry has changes
 /// nothing. Whether the node is a choice list.
 pub(crate) fn set_selected_index(h: &mut XHost, node: usize, i: f64) -> bool {

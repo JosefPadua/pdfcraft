@@ -17,7 +17,11 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
         R::Highlight(on) => json!({ "highlight": on }),
         R::SaveAs => json!({ "save_as": true }),
         R::OpenDoc(path) => json!({ "open_doc": path }),
-        R::OpenAttachment { name, open } => json!({ "attachment": name, "open": open }),
+        R::OpenAttachment { name, open, contents } => {
+            // A file the form wrote may be gone again: its text is only here.
+            let text = contents.as_deref().and_then(|c| std::str::from_utf8(c).ok()).filter(|t| t.len() <= 1024 * 1024);
+            json!({ "attachment": name, "open": open, "text": text })
+        }
         R::ShowPanel(p) => json!({ "panel": p.id() }),
         // Applied by the engine with the script's field changes; listed only if one is left over.
         R::SpawnTemplate { name, page, rename, overlay } => {

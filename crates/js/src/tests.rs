@@ -3139,9 +3139,9 @@ mod data_objects {
         assert_eq!(
             o.requests,
             [
-                Request::OpenAttachment { name: "Guide.pdf".into(), open: true },
-                Request::OpenAttachment { name: "notes.txt".into(), open: false },
-                Request::OpenAttachment { name: "form.pdf".into(), open: true },
+                Request::OpenAttachment { name: "Guide.pdf".into(), open: true, contents: None },
+                Request::OpenAttachment { name: "notes.txt".into(), open: false, contents: None },
+                Request::OpenAttachment { name: "form.pdf".into(), open: true, contents: None },
             ]
         );
         let o = go("this.exportDataObject({nLaunch: 2})", &Event::field("Mouse Up", "total", ""));
@@ -3155,7 +3155,7 @@ mod data_objects {
     fn export_data_object_opens_only_for_n_launch_1_and_2() {
         for launch in ["1.5", "3", "1e9", "-1"] {
             let o = go(&format!("this.exportDataObject({{cName: 'Guide.pdf', nLaunch: {launch}}});"), &Event::field("Mouse Up", "total", ""));
-            assert_eq!(o.requests, [Request::OpenAttachment { name: "Guide.pdf".into(), open: false }], "nLaunch {launch}");
+            assert_eq!(o.requests, [Request::OpenAttachment { name: "Guide.pdf".into(), open: false, contents: None }], "nLaunch {launch}");
         }
     }
 
@@ -3174,6 +3174,159 @@ mod data_objects {
         assert_eq!(o.error, None, "{o:?}");
         assert_eq!(o.result.as_deref(), Some("go"), "xfa.event.target is still the button");
         assert!(o.effects.contains(&XfaEffect::OpenAttachment { name: "Guide.pdf".into(), open: true }), "{:?}", o.effects);
+    }
+
+    fn xfa_click(script: &str, doc: &XfaDoc) -> crate::xfa::XfaOutcome {
+        let event = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), ..Default::default() };
+        run_xfa(script, &event, doc, &super::xfa_model::form(), Limits::default())
+    }
+
+    /// A form that checks itself keeps the result as an attached file, written as Acrobat's scripts write UTF-8: encoded
+    /// text attached, read back as a stream, decoded and put in its place. The file then asks to be saved.
+    #[test]
+    fn an_xfa_script_attaches_the_xml_it_generated() {
+        let script = "var file = event.target; file.removeDataObject('Data.xml'); \
+             file.createDataObject('Data.xml', encodeURI('<a n=\"\u{162}ar\u{103}\"/>')); \
+             var text = util.stringFromStream(file.getDataObjectContents('Data.xml'), 'utf-8'); \
+             file.setDataObjectContents('Data.xml', util.streamFromString(decodeURI(text))); \
+             file.exportDataObject('Data.xml'); \
+             [file.dataObjects.length, file.dataObjects[0].name, file.getDataObjectContents('Data.xml').read(2)].join('|')";
+        let o = xfa_click(script, &XfaDoc::default());
+        assert_eq!(o.error, None, "{o:?}");
+        assert_eq!(o.result.as_deref(), Some("1|Data.xml|3c61"));
+        let last = o.effects.iter().rev().find_map(|e| match e {
+            XfaEffect::SetAttachment { name, bytes, .. } => Some((name.as_str(), std::str::from_utf8(bytes).unwrap())),
+            _ => None,
+        });
+        assert_eq!(last, Some(("Data.xml", "<a n=\"\u{162}ar\u{103}\"/>")));
+        assert_eq!(o.effects.last(), Some(&XfaEffect::OpenAttachment { name: "Data.xml".into(), open: false }));
+    }
+
+    /// A script may replace or remove a file the document came with, but not read it; a file that isn't there can't be
+    /// read or replaced, and removing it does nothing.
+    #[test]
+    fn an_xfa_script_reads_only_the_files_it_wrote() {
+        let file = crate::DataObjectInfo {
+            name: "private.txt".into(),
+            path: "private.txt".into(),
+            description: None,
+            mime_type: None,
+            size: Some(9),
+            creation_date: None,
+            mod_date: None,
+        };
+        let doc = XfaDoc { data_objects: vec![file].into(), ..Default::default() };
+        let o = xfa_click("event.target.getDataObjectContents('private.txt')", &doc);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("only read a file it wrote itself")), "{o:?}");
+        let o = xfa_click("event.target.getDataObjectContents('other.txt')", &doc);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("no attached file")), "{o:?}");
+        let o = xfa_click("event.target.setDataObjectContents('other.txt', util.streamFromString('x'))", &doc);
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("no attached file")), "{o:?}");
+        assert!(o.effects.is_empty());
+        let o = xfa_click("event.target.removeDataObject('other.txt'); event.target.removeDataObject('private.txt'); event.target.dataObjects", &doc);
+        assert_eq!((o.error, o.effects), (None, vec![XfaEffect::RemoveAttachment { name: "private.txt".into() }]));
+        assert_eq!(o.result.as_deref(), Some(""), "no files are left");
+    }
+
+    /// A stream needs `util.streamFromString` and UTF-8, and a name is a plain file name.
+    #[test]
+    fn an_xfa_script_file_call_with_a_bad_argument_is_an_error() {
+        for (script, says) in [
+            ("event.target.createDataObject()", "cName"),
+            ("util.stringFromStream({})", "stream object"),
+            ("util.streamFromString('x', 'Shift-JIS')", "utf-8"),
+        ] {
+            let o = xfa_click(script, &XfaDoc::default());
+            assert!(o.error.as_deref().is_some_and(|e| e.contains(says)), "{script}: {o:?}");
+        }
+        let o = xfa_click("event.target.createDataObject({cName: '../up/a.txt', cValue: 'x', cMIMEType: 'text/plain'})", &XfaDoc::default());
+        let expected = XfaEffect::SetAttachment { name: "a.txt".into(), bytes: b"x"[..].into(), mime: Some("text/plain".into()) };
+        assert_eq!(o.effects, [expected]);
+    }
+
+    /// The dialog a form asks a code with, as such forms write it: a drop-down whose function reads the choice.
+    const CODES: &str = "var log = [], picked = null; var box = { \
+        initialize: function(d) { log.push('init'); d.load({codes: {'0111--Wheat': 0, '0112--Rice': 0, 'Other': {'0999--Rest': 0}}, note: 'n', yes: true}); }, \
+        validate: function(d) { log.push('validate'); return d.store().note != ''; }, \
+        commit: function(d) { log.push('commit ' + d.store().note); }, \
+        destroy: function(d) { log.push('destroy'); }, \
+        codes: function(d) { var e = d.store()['codes']; for (var i in e) if (e[i] >= 0) picked = i; d.enable({note: true}); }, \
+        stop: function(d) { d.end('stop'); }, \
+        description: { name: 'Pick', elements: [{ type: 'view', align_children: 'align_left', elements: [ \
+            { type: 'cluster', name: 'Codes', elements: [{ type: 'popup', item_id: 'codes', width: 600 }, , { type: 'edit_text', item_id: 'note' }] }, \
+            { type: 'check_box', item_id: 'yes', name: 'Yes' }, { type: 'button', item_id: 'stop', name: 'Stop' }, \
+            { type: 'ok_cancel', ok_name: 'Take it' }] }] } }; \
+        var by = app.execDialog(box); [by, picked, log.join()].join('|')";
+
+    /// `app.execDialog` runs the dialog's functions as the user answers, in an XFA script and in a form field's: an
+    /// element's function on each choice, `validate` before `commit`, and `destroy` at the end however it closes.
+    #[test]
+    fn a_scripts_dialog_runs_its_functions_until_it_closes() {
+        let pick = r#"{"action":"codes","values":{"codes":[1]}}"#;
+        for (answers, want) in [
+            (vec![pick, r#"{"action":"ok"}"#], "ok|0112--Rice|init,validate,commit n,destroy"),
+            // By its text; `validate` keeps the dialog open until the note is written.
+            (
+                vec![r#"{"action":"ok","values":{"codes":"0111--Wheat","note":""}}"#, r#"{"action":"ok","values":{"note":"x"}}"#],
+                "ok||init,validate,validate,commit x,destroy",
+            ),
+            (vec![r#"{"action":"stop"}"#], "stop||init,destroy"),
+            (vec!["cancel"], "cancel||init,destroy"),
+            // Nobody to ask: as if it was closed.
+            (vec![], "cancel||init,destroy"),
+        ] {
+            let answers: Vec<Option<String>> = answers.iter().map(|a| Some(a.to_string())).collect();
+            let event =
+                XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), answers: answers.clone(), ..Default::default() };
+            let o = run_xfa(CODES, &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+            assert_eq!((o.error.clone(), o.result.as_deref()), (None, Some(want)), "{o:?}");
+            let job = crate::session::Job {
+                script: CODES.into(),
+                event: crate::Event::field("Mouse Up", "go", ""),
+                doc: crate::DocInfo::default(),
+                fields: std::sync::Arc::new(vec![FieldState::new("go", crate::FieldType::Button, vec![])]),
+                doc_scripts: vec![],
+                calculations: Vec::new(),
+                timer: None,
+            };
+            let o = crate::session::ScriptSession::default().run(job, &answers);
+            assert_eq!((o.error.clone(), o.result.as_deref()), (None, Some(want)), "{o:?}");
+        }
+    }
+
+    /// An answer sets only what the user could: an entry that exists, no heading, one choice in a drop-down.
+    #[test]
+    fn a_dialogs_answer_that_fits_none_of_its_elements_is_an_error() {
+        for (answer, says) in [
+            (r#"{"action":"ok","values":{"codes":[9]}}"#, "codes"),
+            (r#"{"action":"ok","values":{"codes":[2]}}"#, "codes"),
+            (r#"{"action":"ok","values":{"codes":[0,1]}}"#, "codes"),
+            (r#"{"action":"ok","values":{"yes":"on"}}"#, "yes"),
+            (r#"{"action":"nothing"}"#, "none of its elements"),
+        ] {
+            let event = XfaEvent { activity: "click".into(), answers: vec![Some(answer.into())], ..Default::default() };
+            let o = run_xfa(CODES, &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+            assert!(o.error.as_deref().is_some_and(|e| e.contains(says)), "{answer}: {o:?}");
+        }
+        let o = xfa_click("app.execDialog()", &XfaDoc::default());
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("execDialog")), "{o:?}");
+    }
+
+    /// `xfa.host.response` and `app.response` give what the user typed, null when they cancelled.
+    #[test]
+    fn an_xfa_script_gets_the_text_it_asks_for() {
+        let answers = vec![Some("Ada".into()), None];
+        let event = XfaEvent { activity: "click".into(), answers, ..Default::default() };
+        let script = "xfa.host.response('Name?', 'Form', '') + ',' + app.response({cQuestion: 'Again?'})";
+        let o = run_xfa(script, &event, &XfaDoc::default(), &super::xfa_model::form(), Limits::default());
+        assert_eq!((o.error, o.result.as_deref()), (None, Some("Ada,null")));
+    }
+
+    /// A member this host only stands in for reads as empty text, not an error, when a script makes text of it.
+    #[test]
+    fn a_member_only_stood_in_for_reads_as_empty_text() {
+        let o = xfa_click("'[' + this.locale + '][' + xfa.template.any.thing + ']'", &XfaDoc::default());
+        assert_eq!((o.error, o.result.as_deref()), (None, Some("[][]")));
     }
 
     /// In an XFA script the bare `event` is named as the matching field event, with type

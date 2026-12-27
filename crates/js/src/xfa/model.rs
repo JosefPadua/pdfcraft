@@ -137,6 +137,16 @@ pub enum XfaEffect {
         name: String,
         open: bool,
     },
+    /// `event.target.createDataObject(…)` or `setDataObjectContents(…)`: the attached file `name` holds `bytes` from now on.
+    SetAttachment {
+        name: String,
+        bytes: std::sync::Arc<[u8]>,
+        mime: Option<String>,
+    },
+    /// `event.target.removeDataObject(…)`: the attached file `name` is taken out.
+    RemoveAttachment {
+        name: String,
+    },
     /// `app.execMenuItem("ShowHide…")`: show or hide a side panel.
     ShowPanel(crate::Panel),
     Print,
@@ -258,7 +268,8 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         }
         XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
         XfaEffect::SetItems { som, items } => items.iter().fold(som.len(), |n, (v, t)| n.saturating_add(v.len()).saturating_add(t.len())),
-        XfaEffect::OpenAttachment { name, .. } => name.len(),
+        XfaEffect::OpenAttachment { name, .. } | XfaEffect::RemoveAttachment { name } => name.len(),
+        XfaEffect::SetAttachment { name, bytes, mime } => name.len().saturating_add(bytes.len()).saturating_add(mime.as_ref().map_or(0, String::len)),
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
         XfaEffect::ResetData(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),

@@ -84,6 +84,7 @@ pub use ocg::Layer;
 mod timers;
 pub use timers::{MAX_TIMERS, MIN_TIMER_MS, Timer};
 
+pub mod dialog;
 pub mod interaction;
 pub mod session;
 

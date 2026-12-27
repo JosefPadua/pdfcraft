@@ -6698,6 +6698,7 @@ dependencies = [
  "chrono",
  "getrandom 0.4.3",
  "js-sys",
+ "serde_json",
 ]
 
 [[package]]

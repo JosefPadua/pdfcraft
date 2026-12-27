@@ -639,6 +639,53 @@ fn native_button_popup_and_response_resume_without_replaying_the_script() {
         wait_value(&mut h, "greeting", if typed { "08:00/typed answer/1" } else { "08:00/x/1" });
     }
 }
+/// A form's own dialog (`app.execDialog`) shows its fields under the app's caption: choosing an entry runs that list's
+/// function, which opens the note, and OK takes the values back to the script.
+#[test]
+fn a_forms_own_dialog_takes_the_choice_back_to_the_script() {
+    use egui_kittest::kittest::NodeT as _;
+    let mut h = harness();
+    let id = h.state().active_ids().unwrap().1;
+    let script = "var picked = ''; var codes = {}; for (var i = 1; i < 21; i++) codes['01' + i + '--Crop ' + i] = 0; \
+        var box = { initialize: function(d) { d.load({code: codes, note: 'none', sure: false}); d.enable({note: false}); }, \
+          code: function(d) { var e = d.store()['code']; for (var i in e) if (e[i] >= 0) picked = i; d.enable({note: true}); }, \
+          commit: function(d) { var v = d.store(); picked += '/' + v.note + '/' + v.sure; }, \
+          description: { name: 'Select a code', elements: [{ type: 'view', elements: [ \
+            { type: 'cluster', name: 'Activity', elements: [{ type: 'static_text', name: 'Code' }, { type: 'popup', item_id: 'code' }] }, \
+            { type: 'static_text', name: 'Note' }, { type: 'edit_text', item_id: 'note' }, \
+            { type: 'check_box', item_id: 'sure', name: 'I am sure' }, { type: 'ok_cancel', ok_name: 'Take it' }] }] } }; \
+        var by = app.execDialog(box); getField('greeting').value = by + ':' + picked;";
+    h.run_button_script(id, "hello", script);
+    wait_for(&mut h, "Select a code");
+    h.run_steps(30);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "This document's script is asking").is_some());
+    assert!(h.query_by_label("Document: form.pdf").is_some());
+    let note = |h: &Harness<'static, PdfCraftApp>| {
+        h.get_by(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some("Note")).accesskit_node().is_disabled()
+    };
+    assert!(note(&h), "the script closed the note");
+    h.get_by(|n| n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("Code")).click();
+    h.run_steps(30);
+    h.get_by_label("013--Crop 3").click();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    while std::time::Instant::now() < deadline
+        && h.query_by(|n| n.role() == egui::accesskit::Role::TextInput && n.label().as_deref() == Some("Note"))
+            .is_none_or(|n| n.accesskit_node().is_disabled())
+    {
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(30);
+    assert!(!note(&h), "choosing a code opened the note");
+    h.get_by_label("I am sure").click();
+    h.run_steps(5);
+    if let Ok(path) = std::env::var("PDFCRAFT_COMPAT_SCREENSHOT") {
+        h.render().unwrap().save(path).unwrap();
+    }
+    h.get_by_label("Take it").click();
+    wait_value(&mut h, "greeting", "ok:013--Crop 3/none/true");
+}
+
 #[test]
 /// Cancelling a native menu returns null to the same invocation without duplicating preceding work.
 fn native_popup_cancellation_returns_null_and_preserves_the_single_invocation() {

@@ -130,6 +130,8 @@ pub(crate) struct XHost {
     pub(crate) shape: u64,
     /// Choice lists whose entries a list method changed, handed on as [`XfaEffect::SetItems`] when the script ends.
     pub(crate) lists_changed: std::collections::BTreeSet<usize>,
+    /// The attached files and streams the script made ([`super::attachments`]).
+    pub(super) files: super::attachments::Files,
 }
 
 /// See [`XHost::shape`].
@@ -195,6 +197,7 @@ impl XHost {
             failed_objects: std::collections::HashMap::new(),
             shape,
             lists_changed: std::collections::BTreeSet::new(),
+            files: super::attachments::Files::default(),
         }
     }
 
@@ -224,6 +227,13 @@ impl XHost {
         };
         self.push(XfaEffect::MessageBox(m));
         Ok(reply)
+    }
+
+    /// The next of the event's given answers, for a question that isn't a message box; `None` when they are used up.
+    pub(super) fn next_answer(&mut self) -> Option<Option<String>> {
+        let answer = self.answers.get(self.messages).cloned()?;
+        self.messages = self.messages.saturating_add(1);
+        Some(answer)
     }
 
     /// Room for `bytes` more bytes of kept text: charged when there is, a drop counted when not.
