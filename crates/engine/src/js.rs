@@ -310,6 +310,37 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
     Ok(())
 }
 
+/// The native form rules behind the scripts' AF functions: the same presets, masks and date names a recognised script has.
+const AF_RULES: pdfcraft_js::AfRules = {
+    use pdfcraft_forms::af;
+    fn format(rule: &pdfcraft_js::AfFormat) -> Option<af::Format> {
+        use pdfcraft_js::AfFormat;
+        Some(match rule {
+            AfFormat::Number { decimals, sep, neg, currency, prepend } => {
+                af::Format::Number { decimals: *decimals, sep: *sep, neg: *neg, currency: currency.clone(), prepend: *prepend }
+            }
+            AfFormat::Percent { decimals, sep } => af::Format::Percent { decimals: *decimals, sep: *sep },
+            AfFormat::DatePreset(i) => af::Format::Date(af::DATE_PRESETS.get(usize::from(*i))?.to_string()),
+            AfFormat::TimePreset(i) => af::Format::Time(af::TIME_PRESETS.get(usize::from(*i))?.to_string()),
+            AfFormat::Date(picture) => af::Format::Date(picture.clone()),
+            AfFormat::Time(picture) => af::Format::Time(picture.clone()),
+            AfFormat::Special(i) => af::Format::Special(*i),
+            AfFormat::Mask(mask) => af::Format::Mask(mask.clone()),
+        })
+    }
+    fn shown(rule: &pdfcraft_js::AfFormat, value: &str, english: bool) -> Option<String> {
+        let format = format(rule)?;
+        Some(if english { af::format_value_in(&format, value, &af::ENGLISH_DATE_NAMES) } else { af::format_value(&format, value) })
+    }
+    fn keystroke(rule: &pdfcraft_js::AfFormat, field: &str, value: &str) -> Option<Result<String, String>> {
+        Some(af::keystroke(&format(rule)?, field, value))
+    }
+    fn range(min: Option<f64>, max: Option<f64>, value: &str) -> Result<(), String> {
+        af::validate(&af::Validate::Range { min, max }, value)
+    }
+    pdfcraft_js::AfRules { format: shown, keystroke, range }
+};
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -587,6 +618,7 @@ impl JsRunner {
             templates,
             zoom: 100.0,
             runtime_highlight: highlight,
+            af: Some(AF_RULES),
             icon_epoch: 0,
             icon_versions: Default::default(),
             layers: Vec::new(),

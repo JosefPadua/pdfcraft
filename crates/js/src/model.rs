@@ -181,6 +181,8 @@ pub struct DataObjectInfo {
 /// About the document, for `this.numPages`, `this.info` and the like.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocInfo {
+    /// The native form rules the AF functions run ([`crate::AfRules`]).
+    pub af: Option<crate::AfRules>,
     /// Changes when history can replace an icon object under the same PDF reference.
     pub icon_epoch: u64,
     /// Revisions of referenced icons that can change independently across history.

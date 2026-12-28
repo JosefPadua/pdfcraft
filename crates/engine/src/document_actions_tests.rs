@@ -377,3 +377,98 @@ fn focus_on_a_field_sharing_a_name_runs_that_fields_script() {
     assert!(s.field_focus_target(id, "dup", Some(second), 0, FieldFocus::Enter).unwrap());
     assert_eq!(log(&s, id), "second;");
 }
+
+/// #8691: a script calls the AF functions beside its own code, with the native rules' results.
+#[test]
+fn scripts_call_the_af_functions_with_the_native_rules() {
+    use pdfcraft_forms::af::{format_value, parse_format};
+    let mut s = Session::new();
+    let id = s.open("af.pdf", None, Arc::new(form("", &[])), None).unwrap();
+    for (call, input) in [
+        ("AFNumber_Format(2, 0, 2, 0, '$', true)", "-1234.5"),
+        ("AFPercent_Format(1, 2)", "0.125"),
+        ("AFDate_Format(2)", "1/2/24"),
+        ("AFDate_FormatEx('mm/dd/yyyy')", "1/2/2024"),
+        ("AFTime_Format(0)", "9:05"),
+        ("AFTime_FormatEx('HH:MM:ss')", "9:05:01"),
+        ("AFSpecial_Format(2)", "1234567890"),
+    ] {
+        let expected = format_value(&parse_format(call).unwrap(), input);
+        assert_ne!(expected, input, "{call} converts something");
+        let out = s.run_javascript(id, &format!("event.value = '{input}'; {call}; 'seen:' + event.value"), None).unwrap();
+        assert_eq!(out.result, Some(format!("seen:{expected}")), "{call}: {:?}", out.error);
+    }
+    for (script, expected) in [
+        ("event.willCommit = true; event.value = '1.234,50'; AFNumber_Keystroke(2, 2, 0, 0, '', true); event.rc + ' ' + event.value", "true 1234.5"),
+        ("event.willCommit = true; event.value = 'abc'; AFNumber_Keystroke(2, 0, 0, 0, '', true); event.rc + ' ' + event.value", "false abc"),
+        ("event.willCommit = false; event.value = 'abc'; AFNumber_Keystroke(2, 0, 0, 0, '', true); '' + event.rc", "true"),
+        ("event.willCommit = true; event.value = '31/02/2026'; AFDate_KeystrokeEx('dd/mm/yyyy'); '' + event.rc", "false"),
+        ("event.willCommit = true; event.value = '12345'; AFSpecial_Keystroke(0); '' + event.rc", "true"),
+        ("event.willCommit = true; event.value = 'AB'; AFSpecial_KeystrokeEx('99'); '' + event.rc", "false"),
+        ("event.value = '11'; AFRange_Validate(true, 1, true, 10); '' + event.rc", "false"),
+        ("event.value = '10'; AFRange_Validate(true, 1, true, 10); '' + event.rc", "true"),
+        ("AFMakeNumber('1.234,5') + ' ' + AFMakeNumber('x') + ' ' + AFMakeNumber(7)", "1234.5 null 7"),
+        (
+            "[AFSimple('SUM', 2, '3'), AFSimple('PRD', 2, 3), AFSimple('AVG', 2, 3), AFSimple('MIN', 2, 3), AFSimple('MAX', 2, 3)].join()",
+            "5,6,2.5,2,3",
+        ),
+        ("AFExtractNums('.5 a 007').join('|') + ' ' + AFExtractNums('.')", "0|5|007 null"),
+        ("AFMakeArrayFromList(' a, b,,c ').join('|') + AFMakeArrayFromList(['x', 'y']).length", "a|b|c2"),
+        ("AFMergeChange({value: 'abcd', change: 'X', selStart: 1, selEnd: 3, willCommit: false})", "aXd"),
+        ("AFMergeChange({value: 'abcd', change: 'X', selStart: 1, selEnd: 3, willCommit: true})", "abcd"),
+        ("util.printd('yyyy-mm-dd', AFParseDateEx('3.12.2026', 'dmy')) + ' ' + AFParseDateEx('x', 'dmy')", "2026-12-03 null"),
+        ("util.printd('yyyy-mm-dd', AFParseDateEx('12/3/26', 'mdy'))", "2026-12-03"),
+    ] {
+        let out = s.run_javascript(id, script, None).unwrap();
+        assert_eq!(out.result.as_deref(), Some(expected), "{script}: {:?}", out.error);
+    }
+    for bad in ["AFDate_Format(99)", "AFTime_FormatEx('H'.repeat(5000))", "AFNumber_Format(Infinity, 0)", "AFRange_Validate(true, 'x', false, 0)"] {
+        assert!(s.run_javascript(id, bad, None).unwrap().error.is_some(), "{bad}");
+    }
+    assert!(!s.get(id).unwrap().dirty);
+}
+
+/// #8690: Format, Validate and Calculate scripts that call an AF function beside other code run whole; the rule they call
+/// stands in for them while JavaScript is off.
+#[test]
+fn field_scripts_that_mix_an_af_call_with_other_code_run_whole() {
+    use crate::{Edit, FieldValue, NewField};
+    let mut s = Session::new();
+    let id = s.open("mixed.pdf", None, Arc::new(form("", &[])), None).unwrap();
+    for (i, name) in ["price", "total"].into_iter().enumerate() {
+        let y = 100.0 + 40.0 * i as f64;
+        s.apply(id, Edit::AddField { page: 0, rect: [20.0, y, 180.0, y + 22.0], kind: NewField::Text { multiline: false }, name: Some(name.into()) })
+            .unwrap();
+    }
+    for (name, event, script) in [
+        ("price", "format", "AFNumber_Format(2, 0, 0, 0, '', true); if (event.value) event.value += ' net';"),
+        ("price", "validate", "if (event.value != 999) AFRange_Validate(true, 0, true, 100);"),
+        ("total", "calculate", "AFSimple_Calculate('SUM', new Array('price')); event.value = event.value * 2;"),
+    ] {
+        s.apply(id, Edit::SetFieldScript { name: name.into(), event: event.into(), script: Some(script.into()) }).unwrap();
+    }
+    let set = |v: &str| Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text(v.into()) };
+    let value = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.join("");
+    s.apply(id, set("12")).unwrap();
+    assert_eq!(value(&s, "total"), "24", "the code after the sum ran");
+    assert!(appearance(&s, id, "price").contains("12.00 net"), "{}", appearance(&s, id, "price"));
+    assert!(s.apply(id, set("500")).is_err(), "the range still refuses");
+    s.apply(id, set("999")).unwrap();
+    assert_eq!(value(&s, "total"), "1998", "the script's own exception to the range holds");
+    s.set_javascript(false);
+    assert!(s.apply(id, set("998")).is_err(), "without JavaScript the native range checks");
+    s.apply(id, set("5")).unwrap();
+    assert_eq!(value(&s, "total"), "5", "and the native sum calculates");
+    assert!(appearance(&s, id, "price").contains("5.00") && !appearance(&s, id, "price").contains("net"));
+}
+
+/// The text drawn by a field's normal appearance, as its stream spells it.
+fn appearance(s: &Session, id: crate::DocId, name: &str) -> String {
+    let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let field = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name == name).unwrap();
+    let widget = cos.get(field.widgets[0].obj);
+    let ap = cos.resolve(widget.as_dict().unwrap().get(b"AP").unwrap()).as_dict().unwrap().clone();
+    let normal = cos.resolve(ap.get(b"N").unwrap());
+    let pdfcraft_cos::Object::Stream(n) = &*normal else { panic!("no appearance") };
+    String::from_utf8_lossy(&n.decoded().unwrap()).into_owned()
+}

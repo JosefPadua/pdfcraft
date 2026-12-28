@@ -303,6 +303,205 @@ pub(super) fn call(js: &str, name: &str) -> Option<Vec<Arg>> {
     first_call(js, &[name]).map(|(_, args)| args)
 }
 
+/// Whether `tail` holds only whitespace, `;` and complete JS comments (no stray tokens or
+/// unterminated comment/string left behind when `js_tokens` stopped early).
+fn only_trailing_trivia(tail: &str) -> bool {
+    let b = tail.as_bytes();
+    let mut i = 0;
+    while let Some(&c) = b.get(i) {
+        if c.is_ascii_whitespace() || c == b';' {
+            i += 1;
+        } else if c == 0xE2 && matches!(b.get(i + 1..i + 3), Some([0x80, 0xA8 | 0xA9])) {
+            i += 3;
+        } else if c == b'/' && b.get(i + 1) == Some(&b'/') {
+            i = (i + 2..b.len())
+                .find(|&j| b[j] == b'\n' || b[j] == b'\r' || (b[j] == 0xE2 && matches!(b.get(j + 1..j + 3), Some([0x80, 0xA8 | 0xA9]))))
+                .unwrap_or(b.len());
+        } else if c == b'/' && b.get(i + 1) == Some(&b'*') {
+            let Some(end) = tail.get(i + 2..).and_then(|rest| rest.find("*/")) else {
+                return false;
+            };
+            i += end + 4;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// Tokens of `js` with trailing `;` removed (whitespace and comments already skipped by `js_tokens`).
+fn standalone_tokens(js: &str) -> Vec<(std::ops::Range<usize>, super::calc::Js)> {
+    let (mut tokens, _) = js_tokens(js);
+    while matches!(tokens.last(), Some((_, super::calc::Js::Punct(';')))) {
+        tokens.pop();
+    }
+    tokens
+}
+
+/// If `tokens` starts with dotted callee `name` followed by `(`, return the index of `(`.
+fn callee_open(js: &str, tokens: &[(std::ops::Range<usize>, super::calc::Js)], name: &str) -> Option<usize> {
+    let mut i = 0;
+    for (part_idx, part) in name.split('.').enumerate() {
+        if part_idx > 0 {
+            if !matches!(tokens.get(i), Some((_, super::calc::Js::Punct('.')))) {
+                return None;
+            }
+            i += 1;
+        }
+        let (range, tok) = tokens.get(i)?;
+        if *tok != super::calc::Js::Ident || js.get(range.clone()) != Some(part) {
+            return None;
+        }
+        i += 1;
+    }
+    matches!(tokens.get(i), Some((_, super::calc::Js::Punct('(')))).then_some(i)
+}
+
+/// Parse `js` only when the entire script (ignoring whitespace, comments and trailing `;`) is a
+/// single standalone call to `name(...)` with literal arguments.
+pub(super) fn standalone_call(js: &str, name: &str) -> Option<Vec<Arg>> {
+    let tokens = standalone_tokens(js);
+    let open_idx = callee_open(js, &tokens, name)?;
+    let (open, _) = tokens.get(open_idx)?;
+    let mut p = Parser { s: js.as_bytes(), i: open.end, depth: 0 };
+    let args = p.list(b')')?;
+    (tokens.last().is_some_and(|(range, _)| range.end == p.i) && js.get(p.i..).is_some_and(only_trailing_trivia)).then_some(args)
+}
+
+/// Keywords that can mutate state, invoke code, or introduce control flow without `(` or `=`.
+const PRINT_FORBIDDEN_KEYWORDS: [&str; 11] =
+    ["delete", "new", "throw", "yield", "await", "import", "function", "class", "debugger", "with", "return"];
+
+/// Whether every token inside `print(...)`'s argument list belongs to a strict allowlist of
+/// passive literals, identifiers, balanced `{...}` option objects, and simple `+`/`-`/`.`/`,`/`:`
+/// punctuation (rejecting prefix/postfix `++`/`--`, backtick templates, regexes, calls,
+/// assignments including compound `+=`..`??=`, spread `...`, and side-effecting keywords).
+fn passive_print_args(js: &str, tokens: &[(std::ops::Range<usize>, super::calc::Js)]) -> bool {
+    use super::calc::Js;
+    let mut brace_depth = 0usize;
+    let mut prev: Option<&Js> = None;
+    for (range, tok) in tokens {
+        match tok {
+            Js::Str(_) => {
+                if matches!(prev, Some(Js::Ident)) {
+                    return false;
+                }
+            }
+            Js::Other => {
+                // Only numeric literals are passive; backtick templates, regexes, and postfix
+                // `++`/`--` are all `Js::Other` and must stay in `ButtonAction::Script`.
+                if matches!(prev, Some(Js::Ident)) || !js.as_bytes().get(range.start).is_some_and(u8::is_ascii_digit) {
+                    return false;
+                }
+            }
+            Js::Ident => {
+                let Some(word) = js.get(range.clone()) else { return false };
+                if matches!(prev, Some(Js::Ident)) || PRINT_FORBIDDEN_KEYWORDS.contains(&word) {
+                    return false;
+                }
+            }
+            Js::Punct(c) => match c {
+                ',' | ':' => {}
+                '+' | '-' | '.' => {
+                    if prev == Some(tok) {
+                        return false;
+                    }
+                }
+                '{' => {
+                    if brace_depth >= MAX_NESTING {
+                        return false;
+                    }
+                    brace_depth += 1;
+                }
+                '}' => {
+                    let Some(next) = brace_depth.checked_sub(1) else { return false };
+                    brace_depth = next;
+                }
+                _ => return false,
+            },
+        }
+        prev = Some(tok);
+    }
+    brace_depth == 0
+}
+
+/// Whether the entire script (ignoring whitespace, comments and trailing `;`) is a single
+/// standalone call to `this.print(...)` or `print(...)` with only passive literal/options
+/// arguments.
+pub(super) fn standalone_print(js: &str) -> bool {
+    let tokens = standalone_tokens(js);
+    let Some(open_idx) = callee_open(js, &tokens, "this.print").or_else(|| callee_open(js, &tokens, "print")) else {
+        return false;
+    };
+    let Some(last) = tokens.len().checked_sub(1).filter(|&end| end > open_idx) else {
+        return false;
+    };
+    if !matches!(tokens.get(last), Some((_, super::calc::Js::Punct(')')))) {
+        return false;
+    }
+    passive_print_args(js, &tokens[open_idx + 1..last]) && js.get(tokens[last].0.end..).is_some_and(only_trailing_trivia)
+}
+
+/// Whether the entire script (ignoring whitespace, comments and trailing `;`) matches `expected`
+/// token-for-token.
+pub(super) fn standalone_tokens_match(js: &str, expected: &[&str]) -> bool {
+    let tokens = standalone_tokens(js);
+    tokens.len() == expected.len()
+        && tokens.iter().zip(expected).all(|((range, _), want)| js.get(range.clone()) == Some(*want))
+        && tokens.last().and_then(|(range, _)| js.get(range.end..)).is_some_and(only_trailing_trivia)
+}
+
+/// Recognize a single literal call, allowing comments, whitespace and empty statements. A
+/// keystroke that uses the AF name in a larger script must still reach the JavaScript engine.
+fn sole_literal_call(js: &str) -> Option<&str> {
+    use super::calc::Js;
+    let (tokens, comments) = js_tokens(js);
+    // The lexer stops at unterminated comments; they cannot be part of a preset script.
+    if comments.iter().any(|r| r.end == js.len() && js.as_bytes().get(r.start.saturating_sub(2)..r.start) == Some(b"/*")) {
+        return None;
+    }
+    let mut tokens = tokens.iter().skip_while(|(_, t)| *t == Js::Punct(';'));
+    let (name, Js::Ident) = tokens.next()? else { return None };
+    let name = js.get(name.clone())?;
+    let (open, Js::Punct('(')) = tokens.next()? else { return None };
+    let mut p = Parser { s: js.as_bytes(), i: open.end, depth: 0 };
+    p.list(b')')?;
+    loop {
+        p.ws();
+        match p.s.get(p.i) {
+            None => return Some(name),
+            Some(b';') => p.i += 1,
+            _ => return None,
+        }
+    }
+}
+
+fn native_keystroke_name(name: &str) -> bool {
+    matches!(
+        name,
+        "AFNumber_Keystroke"
+            | "AFPercent_Keystroke"
+            | "AFDate_KeystrokeEx"
+            | "AFDate_Keystroke"
+            | "AFTime_KeystrokeEx"
+            | "AFTime_Keystroke"
+            | "AFSpecial_Keystroke"
+            | "AFSpecial_KeystrokeEx"
+    )
+}
+
+/// A plain Acrobat keystroke helper uses the native format's input checks as before. Extra code
+/// or expressions in the call's arguments require the JavaScript engine.
+pub(crate) fn native_keystroke(js: &str) -> bool {
+    sole_literal_call(js).is_some_and(native_keystroke_name)
+}
+
+/// Whether `js` is one AF call with literal arguments and nothing else: the native rule read from it is all it does.
+/// Anything more needs the JavaScript engine, with the native rule standing in while JavaScript is off (#8690).
+pub(crate) fn only_native_call(js: &str) -> bool {
+    sole_literal_call(js).is_some_and(|name| name.starts_with("AF"))
+}
+
 pub fn parse_format(js: &str) -> Option<Format> {
     const NAMES: [&str; 8] = [
         "AFNumber_Format",
@@ -514,6 +713,31 @@ mod tests {
             assert_eq!(parse_validate(script), None);
         }
         assert_eq!(parse_validate(r#"AFRange_Validate(false, "1e500", false, "NaN")"#), Some(Validate::Range { min: None, max: None }));
+    }
+
+    #[test]
+    fn native_keystrokes_are_only_plain_literal_helper_calls() {
+        for js in [
+            r#"AFNumber_Keystroke(2, 0, 0, 0, "", true);"#,
+            "/* leading */ ; AFPercent_Keystroke (2, 1) ; // trailing",
+            r#"AFDate_KeystrokeEx("dd/mm/yyyy");"#,
+            "AFTime_Keystroke(1);",
+            r#"AFSpecial_KeystrokeEx("999-99-9999")"#,
+        ] {
+            assert!(native_keystroke(js), "{js}");
+        }
+        for js in [
+            "if (enabled) AFPercent_Keystroke(2, 1);",
+            "AFPercent_Keystroke(2, 1); event.value = 1;",
+            "AFPercent_Keystroke(customDecimals, 1);",
+            "this.AFPercent_Keystroke(2, 1);",
+            "AFPercent_Keystroke(2, 1); AFPercent_Keystroke(1, 0);",
+            "AFPercent_Keystroke(2, 1); /* unfinished",
+            "AFPercent_Keystroke(2, 1); \"unfinished",
+            "event.rc = false;",
+        ] {
+            assert!(!native_keystroke(js), "{js}");
+        }
     }
 
     #[test]

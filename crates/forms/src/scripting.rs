@@ -81,6 +81,11 @@ pub struct ScriptResult {
 
 /// Runs field scripts (JavaScript).
 pub trait Scripts {
+    /// Whether custom JavaScript callbacks are available, or native rules are the fallback.
+    fn enabled(&self) -> bool {
+        !self.stopped()
+    }
+
     /// Whether the host stopped this edit's callbacks.
     fn stopped(&self) -> bool {
         false
@@ -110,6 +115,10 @@ pub trait Scripts {
 pub struct NoScripts;
 
 impl Scripts for NoScripts {
+    fn enabled(&self) -> bool {
+        false
+    }
+
     /// Provide the no-JavaScript fallback: accept the current field value without additional script mutations.
     fn run(&mut self, _: FieldEvent, _: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
         ScriptResult { rc: true, value: value.to_string(), value_set: false, changes: Vec::new(), message: None }
@@ -146,6 +155,9 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
 /// The text a custom Format script shows for `value`, if the field has one.
 pub(crate) fn formatted(doc: &Document, f: &Field, value: &str, scripts: &mut dyn Scripts) -> Option<String> {
     let js = f.actions.scripts.format.as_ref()?;
+    if !scripts.enabled() && f.actions.format != crate::af::Format::None {
+        return None; // The rule the script calls stands in for it.
+    }
     let r = scripts.run(FieldEvent::Format, js, f, value, &fields(doc), doc);
     Some(r.value)
 }

@@ -229,7 +229,7 @@ fn recalculate_values(
             all.iter().filter(|x| x.name == n || x.name.starts_with(&prefix)).flat_map(|x| x.value.first().cloned()).collect()
         };
         let current = f.value.first().cloned().unwrap_or_default();
-        let v = if let Some(js) = &f.actions.scripts.calculate {
+        let v = if let Some(js) = f.actions.scripts.calculate.as_ref().filter(|_| scripts.enabled() || f.actions.calculate == af::Calculate::None) {
             let r = scripts.run(FieldEvent::Calculate, js, &f, &current, &all, doc);
             // A script may set its own field through the field object (`getField("Total").value
             // = …`) rather than through `event.value`. `apply_changes` leaves the event's own
@@ -315,6 +315,24 @@ pub(crate) fn write_value(doc: &mut Document, f: &Field, value: &FieldValue, scr
     write_value_impl(doc, f, value, scripts, false)
 }
 
+/// A custom Keystroke controls the input even when the field uses a native Format. Without
+/// JavaScript that format still supplies the native check. A native Validate rule checks what the
+/// keystroke accepted, not the raw text it was given; a custom Validate script takes that rule's
+/// place while scripts run.
+fn accept_text(doc: &mut Document, f: &Field, text: &str, scripts: &mut dyn Scripts, resetting: bool) -> Result<(String, bool), FormError> {
+    let custom = !resetting && scripts.enabled() && f.actions.format != af::Format::None && f.actions.scripts.keystroke.is_some();
+    let text = if custom { text.to_string() } else { f.actions.keystroke(&f.name, text).map_err(FormError::Format)? };
+    let ruled = !scripts.enabled() || f.actions.scripts.validate.is_none();
+    if !custom && ruled {
+        af::validate(&f.actions.validate, &text).map_err(FormError::Rejected)?;
+    }
+    let (text, refresh) = if resetting { (text, false) } else { scripting::accept(doc, f, &text, scripts)? };
+    if custom && ruled {
+        af::validate(&f.actions.validate, &text).map_err(FormError::Rejected)?;
+    }
+    Ok((text, refresh))
+}
+
 /// Persist a value according to the field kind. A reset bypasses custom input validation and defers text and choice appearances.
 fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: &mut dyn Scripts, resetting: bool) -> Result<(), FormError> {
     match (f.kind, value) {
@@ -330,9 +348,7 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
                 return invalid(format!("{:?} can't take this text: {why}", f.name));
             }
             // Keystroke (on commit) and Validate, as Acrobat runs them before accepting a value.
-            let t = &f.actions.keystroke(&f.name, t).map_err(FormError::Format)?;
-            af::validate(&f.actions.validate, t).map_err(FormError::Rejected)?;
-            let (t, refresh_field) = if resetting { (t.clone(), false) } else { scripting::accept(doc, f, t, scripts)? };
+            let (t, refresh_field) = accept_text(doc, f, t, scripts, resetting)?;
             let shadow = t.is_empty() && crate::author::ancestor_sets(doc, f.obj, b"V");
             doc.update_dict(f.obj, |d| {
                 if t.is_empty() && !shadow {
