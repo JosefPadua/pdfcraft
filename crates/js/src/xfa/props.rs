@@ -527,16 +527,18 @@ pub(crate) fn list_position(h: &XHost, node: usize, list: usize, t: &str) -> Opt
     (0..e.len()).find(|i| e.get(*i).is_some_and(|(_, s)| s == t))
 }
 
-/// Which of the field's `<items>` lists holds the values saved to the data: the one the template marks `save="1"`, else the
-/// second when there are two (the list methods add one), else none (the shown text is the value).
+/// Which of the field's `<items>` lists holds the values saved to the data, picked as the parser of the drawn field does
+/// (`parse_items` in pdfcraft-xfa): a list marked `save="1"` or `presence="hidden"` that isn't the shown one, else none (the
+/// shown text is the value).
 pub(crate) fn saved_list(h: &XHost, node: usize) -> Option<usize> {
     // the run's copy marks the list it saves
     if let Some(lists) = h.nodes.get(node).and_then(|n| n.items.as_ref()) {
         return lists.iter().position(|l| l.saved);
     }
-    let marked =
-        template_children(h, node, "").iter().filter(|p| p.tag == "items").position(|p| p.attrs.iter().any(|(k, v)| k == "save" && v == "1"));
-    marked.or_else(|| (list_count(h, node) >= 2).then_some(1))
+    let is_saved = |p: &XfaProp| p.attrs.iter().any(|(k, v)| (k == "save" && v == "1") || (k == "presence" && v == "hidden"));
+    let marks: Vec<bool> = template_children(h, node, "").iter().filter(|p| p.tag == "items").map(is_saved).collect();
+    let shown = marks.iter().position(|saved| !saved).unwrap_or(0);
+    marks.iter().enumerate().position(|(i, saved)| *saved && i != shown)
 }
 
 /// Whether the field is a choice list (`<ui><choiceList>`).
