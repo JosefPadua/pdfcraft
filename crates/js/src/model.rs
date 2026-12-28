@@ -74,6 +74,19 @@ pub struct FieldState {
     pub caption_mixed: bool,
     pub icon_mixed: bool,
     pub icon_written: bool,
+    /// The field flags (`/Ff`). Read-only and required have fields of their own above.
+    pub flags: u32,
+    /// `/Q`: 0 left, 1 centre, 2 right.
+    pub alignment: i64,
+    /// The first widget's rotation in degrees counterclockwise.
+    pub rotation: i64,
+    /// The mark of a check box or radio button, by its `style` name (`check`, `circle`, …).
+    pub mark_style: String,
+    /// How a push button shows a press, by its `highlight` name (`invert`, `push`, …).
+    pub highlight: String,
+    pub text_font: String,
+    /// The 0-based page of each widget, -1 for one on no page.
+    pub pages: Vec<i64>,
     /// JavaScript actions a script installed with `setAction` during this run, by trigger
     /// (`MouseUp`, `MouseDown`, `MouseEnter`, `MouseExit`, `OnFocus`, `OnBlur`, `Keystroke`,
     /// `Validate`, `Calculate`, `Format`), the last one for each trigger. Empty in a snapshot:
@@ -113,6 +126,13 @@ impl FieldState {
             caption_mixed: false,
             icon_mixed: false,
             icon_written: false,
+            flags: 0,
+            alignment: 0,
+            rotation: 0,
+            mark_style: "check".into(),
+            highlight: "invert".into(),
+            text_font: "Helvetica".into(),
+            pages: Vec::new(),
             actions: Vec::new(),
         }
     }
@@ -188,6 +208,14 @@ pub struct DocInfo {
     /// Revisions of referenced icons that can change independently across history.
     pub icon_versions: std::sync::Arc<std::collections::BTreeMap<u64, u64>>,
     pub file_name: String,
+    /// Length in bytes of the original or last-saved file, before unsaved edits.
+    pub file_size: usize,
+    /// Whether the document has changes its file doesn't (`this.dirty`).
+    pub dirty: bool,
+    /// The file identifiers (`/ID`) in hexadecimal (`this.docID`).
+    pub doc_id: Vec<String>,
+    /// The base of the document's relative links (`/URI /Base`, `this.baseURL`).
+    pub base_url: String,
     pub num_pages: usize,
     /// The current page, 0-based.
     pub page: usize,

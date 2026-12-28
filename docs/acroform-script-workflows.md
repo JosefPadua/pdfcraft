@@ -13,6 +13,9 @@ button, console, format, validate and calculate scripts then share that context.
 read the latest snapshot supplied by the engine, including objects retained by earlier scripts.
 Exposed Field objects are cached by PDF object identity; synthetic fields use name keys. Separate documents cannot share globals or
 icon objects. `eval` and dynamic Function construction remain disabled.
+The `global` object holds ordinary script properties within this context: later events can read,
+update and delete them. `global.setPersistent` and `global.subscribe` are accepted and do
+nothing. Values are scoped to the current document realm and are discarded when it resets.
 
 Changing the document-script sources recreates the context. Closing, reopening, reloading,
 Revert, disabling JavaScript, and saving a full rewrite release/reset the context. Incremental saves retain it. A rewrite can reuse PDF object numbers, so old Field and icon objects must not be carried across it. PDF Undo/Redo restores PDF state;
@@ -39,6 +42,8 @@ Structural/document changes between batch children refresh the snapshot, and edi
 calculation script or calculation order invalidates the cached plan before recalculating.
 `numPages`, `documentFileName` and `info` read the current event snapshot, including page/info edits,
 Undo/Redo and completed Save As, without reinitializing script globals.
+The read-only `filesize` property is the byte length of the PDF as supplied on open or after its
+last completed save, including memory-backed documents. Unsaved edits and preparing a save do not change it.
 
 ## Fields, appearances and icons
 

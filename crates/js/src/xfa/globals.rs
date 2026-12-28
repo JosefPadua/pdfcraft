@@ -172,6 +172,10 @@ fn app_response(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     crate::interaction::response_with(args, ask, ctx)
 }
 
+/// `app.popUpMenu(…)`.
+fn app_simple_menu(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    crate::interaction::simple_menu_with(args, ask, ctx)
+}
 /// `app.popUpMenuEx(…)`.
 fn app_menu(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     crate::interaction::menu_with(args, ask, ctx)
@@ -365,6 +369,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(beep), js_string!("beep"), 1)
         .function(NativeFunction::from_fn_ptr(app_response), js_string!("response"), 1)
         .function(NativeFunction::from_fn_ptr(app_menu), js_string!("popUpMenuEx"), 0)
+        .function(NativeFunction::from_fn_ptr(app_simple_menu), js_string!("popUpMenu"), 0)
         .function(NativeFunction::from_fn_ptr(app_exec_dialog), js_string!("execDialog"), 1)
         .function(NativeFunction::from_fn_ptr(goto_url), js_string!("launchURL"), 2)
         .function(NativeFunction::from_fn_ptr(exec_menu_item), js_string!("execMenuItem"), 1)

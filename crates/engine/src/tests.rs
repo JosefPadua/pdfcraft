@@ -18674,6 +18674,36 @@ fn script_objects_survive_incremental_save_but_not_a_full_rewrite() {
 }
 
 #[test]
+fn script_filesize_follows_the_saved_bytes_not_unsaved_edits() {
+    let mut session = Session::new().with_clock(|| 1_700_000_000);
+    let bytes = Arc::new(scripted_form());
+    let original_len = bytes.len();
+    let id = session.open("sized.pdf", None, bytes, None).unwrap();
+    let read_size = |session: &mut Session| {
+        let out = session.run_javascript(id, "this.filesize = -1; this.filesize;", None).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        out.result.expect("the document reports its file size").parse::<usize>().unwrap()
+    };
+    assert_eq!(read_size(&mut session), original_len);
+    session.run_javascript(id, "getField('price').value = '17';", None).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    assert_ne!(saved.len(), original_len, "the edit changes the output file size");
+    assert_eq!(read_size(&mut session), original_len, "even preparing a save leaves the file size alone");
+    let saved_len = saved.len();
+    session.mark_saved(id, saved, None).unwrap();
+    assert_eq!(read_size(&mut session), saved_len);
+    session.undo(id).unwrap();
+    assert_eq!(read_size(&mut session), saved_len, "undo changes the working graph, not the saved file");
+
+    session
+        .apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some("event.value = this.filesize;".into()) })
+        .unwrap();
+    session.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("27".into()) }).unwrap();
+    let total = session.get(id).unwrap().form.iter().find(|field| field.name == "total").unwrap();
+    assert_eq!(total.value, [saved_len.to_string()], "field-triggered calculations also see the saved file");
+}
+
+#[test]
 fn calculate_now_applies_format_script_to_updated_appearance() {
     let mut session = Session::new().with_clock(|| 1_700_000_000);
     let id = session.open("calculate-format.pdf", None, Arc::new(scripted_form()), None).unwrap();
@@ -18987,4 +19017,72 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     let planned = s.get(id).unwrap().untagged_artifacts(&[]);
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
+}
+
+/// Field properties a script sets are in the saved file, and a script reads them back from it.
+#[test]
+fn script_field_properties_are_saved_with_the_document() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("props.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    for (y, kind, name) in [
+        (100.0, NewField::Text { multiline: false }, "note"),
+        (130.0, NewField::Text { multiline: false }, "code"),
+        (160.0, NewField::CheckBox, "agree"),
+        (190.0, NewField::Button { caption: "Go".into() }, "go"),
+    ] {
+        s.apply(id, Edit::AddField { page: 0, rect: [20.0, y, 180.0, y + 22.0], kind, name: Some(name.into()) }).unwrap();
+    }
+    let script = "var n = getField('note'), c = getField('code'), a = getField('agree'), g = getField('go'); \
+        n.multiline = true; n.alignment = 'center'; n.readonly = true; n.defaultValue = 'none yet'; n.textFont = font.Cour; \
+        c.charLimit = 4; c.comb = true; c.value = 'ABCD'; c.rotation = 90; a.style = style.di; g.highlight = highlight.p;";
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    let saved = s.save_bytes(id).unwrap();
+    let back = s.open("back.pdf", None, saved, None).unwrap();
+    let field = |name: &str| s.get(back).unwrap().form.iter().find(|f| f.name == name).unwrap().clone();
+    use pdfcraft_forms::flags;
+    let note = field("note");
+    assert!(note.has(flags::MULTILINE) && note.read_only(), "both flag changes are kept: {:#x}", note.flags);
+    assert_eq!((note.quadding, note.default), (1, vec!["none yet".to_string()]));
+    let code = field("code");
+    assert!(code.has(flags::COMB));
+    assert_eq!((code.max_len, code.value, code.widgets[0].rotation), (Some(4), vec!["ABCD".to_string()], 90));
+    let read =
+        "[getField('note').textFont, getField('agree').style, getField('go').highlight, getField('go').page, getField('code').comb].join('|');";
+    assert_eq!(s.run_javascript(back, read, None).unwrap().result.as_deref(), Some("Courier|diamond|push|0|true"));
+
+    // A comb without a limit is a plain field: the rest of the script still counts.
+    let out = s.run_javascript(back, "getField('note').comb = true; getField('note').alignment = 'right';", None).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    let note = s.get(back).unwrap().form.iter().find(|f| f.name == "note").unwrap().clone();
+    assert!(!note.has(flags::COMB) && note.has(flags::MULTILINE));
+    assert_eq!(note.quadding, 2);
+}
+
+/// `clearItems` leaves a list a later script can fill again, in the file too (#8702).
+#[test]
+fn script_list_items_are_cleared_and_inserted_in_the_document() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("list.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    s.apply(
+        id,
+        Edit::AddField {
+            page: 0,
+            rect: [20.0, 100.0, 180.0, 122.0],
+            kind: NewField::Combo { options: vec!["old".into()], editable: false },
+            name: Some("town".into()),
+        },
+    )
+    .unwrap();
+    for (script, options) in [
+        ("getField('town').clearItems();", vec![]),
+        ("var t = getField('town'); t.insertItemAt('Brno', 'B'); t.insertItemAt('Praha', 'P', -1);", vec![("B", "Brno"), ("P", "Praha")]),
+        ("getField('town').deleteItemAt(0);", vec![("P", "Praha")]),
+    ] {
+        let out = s.run_javascript(id, script, None).unwrap();
+        assert_eq!(out.error, None, "{script}: {out:?}");
+        let town = s.get(id).unwrap().form.iter().find(|f| f.name == "town").unwrap();
+        let want: Vec<(String, String)> = options.iter().map(|(e, t): &(&str, &str)| (e.to_string(), t.to_string())).collect();
+        assert_eq!(town.options, want, "{script}");
+    }
 }

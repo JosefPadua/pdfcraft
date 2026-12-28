@@ -2,7 +2,7 @@ use super::host::{
     FieldKey, arg, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of, write,
     write_value,
 };
-use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
+use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldState, FieldType, Request};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
 
 macro_rules! getter {
@@ -55,7 +55,6 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         FieldType::CheckBox | FieldType::RadioButton => f.value.first().cloned().unwrap_or_else(|| "Off".into()),
         _ => f.value.join(","),
     }));
-    let default = getter!(ctx, n, |f, _c| s(&f.default.first().cloned().unwrap_or_default()));
     let kind = getter!(ctx, n, |f, _c| s(f.kind.name()));
     let fname = getter!(ctx, n, |f, _c| s(&f.name));
     let readonly_get = getter!(ctx, n, |f, _c| JsValue::from(f.readonly));
@@ -95,14 +94,9 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
     let num_items = getter!(ctx, n, |f, _c| JsValue::from(f.options.len() as f64));
-    let char_limit = getter!(ctx, n, |f, _c| JsValue::from(f.char_limit.unwrap_or(0) as f64));
     let export_values = getter!(ctx, n, |f, c| {
         let vals: Vec<JsValue> = f.options.iter().map(|o| s(&o.0)).collect();
         JsArray::from_iter(vals, c).into()
-    });
-    let indices = getter!(ctx, n, |f, c| {
-        let idx: Vec<JsValue> = f.options.iter().enumerate().filter(|(_, o)| f.value.contains(&o.0)).map(|(i, _)| JsValue::from(i as f64)).collect();
-        if idx.len() == 1 { idx[0].clone() } else { JsArray::from_iter(idx, c).into() }
     });
     let text_color_get = getter!(ctx, n, |f, c| colour(f.text_color.as_deref(), c));
     let text_color_set = {
@@ -306,10 +300,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     /// a `[text, exportValue]` pair. The value stays when an item still has it, and otherwise
     /// becomes the first item's (#269).
     fn set_items(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
-        let f = read(c, name)?;
-        if !matches!(f.kind, FieldType::ComboBox | FieldType::ListBox) {
-            return Err(error(format!("setItems: {} is not a combo box or list box", f.name)));
-        }
+        choice(c, name, "setItems")?;
         let list = arg(args, 0).as_object().filter(JsObject::is_array).ok_or_else(|| error("setItems needs an array of items"))?;
         let list = JsArray::from_object(list)?;
         let len = list.length(c)?;
@@ -339,17 +330,66 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
             }
             items.push((export, label));
         }
-        write(c, name, |f| {
-            let kept: Vec<String> = f.value.iter().filter(|v| items.iter().any(|(export, _)| export == *v)).cloned().collect();
-            f.value = if kept.is_empty() { items.first().map(|(export, _)| vec![export.clone()]).unwrap_or_default() } else { kept };
-            f.options = items;
-        })?;
+        write(c, name, |f| replace_items(f, items))?;
+        Ok(JsValue::undefined())
+    }
+    /// `clearItems()`: remove every item of a combo box or list box; its value goes with them.
+    fn clear_items(_: &JsValue, _: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        choice(c, name, "clearItems")?;
+        write(c, name, |f| replace_items(f, Vec::new()))?;
+        Ok(JsValue::undefined())
+    }
+    /// `insertItemAt(cName, cExport, nIdx)`: add one item to a combo box or list box. The
+    /// export value defaults to the text; the index to 0, the top, and -1 or past the end
+    /// appends. Same limits as `setItems`.
+    fn insert_item_at(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        choice(c, name, "insertItemAt")?;
+        let label = text(&arg(args, 0), c)?;
+        let export = arg(args, 1);
+        let export = if export.is_undefined() || export.is_null() { label.clone() } else { text(&export, c)? };
+        let index = arg(args, 2);
+        let index = if index.is_undefined() { 0.0 } else { index.to_number(c)? };
+        // The conversions can run script that changes the items, so read the field after them.
+        let f = choice(c, name, "insertItemAt")?;
+        let len = f.options.len();
+        if len >= MAX_ITEMS {
+            return Err(error(format!("insertItemAt: at most {MAX_ITEMS} items")));
+        }
+        let bytes = f.options.iter().fold(label.len().saturating_add(export.len()), |n, (e, l)| n.saturating_add(e.len()).saturating_add(l.len()));
+        if bytes > MAX_ITEM_BYTES {
+            return Err(error("insertItemAt: the items are too long"));
+        }
+        let at = if index >= 0.0 && index < len as f64 { index as usize } else { len };
+        let mut items = f.options;
+        items.insert(at, (export, label));
+        write(c, name, |f| replace_items(f, items))?;
+        Ok(JsValue::undefined())
+    }
+    /// `deleteItemAt(nIdx)`: remove one item of a combo box or list box; with no index, the
+    /// selected one.
+    fn delete_item_at(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        choice(c, name, "deleteItemAt")?;
+        let index = arg(args, 0);
+        // Converting the index can run script that changes the items, so read the field after it.
+        let index = if index.is_undefined() { None } else { Some(index.to_number(c)?) };
+        let f = choice(c, name, "deleteItemAt")?;
+        let at = match index {
+            None => f.options.iter().position(|(export, _)| f.value.contains(export)),
+            Some(i) => (i >= 0.0 && i < f.options.len() as f64).then_some(i as usize),
+        };
+        let at = at.ok_or_else(|| error(format!("deleteItemAt: {} has no such item", f.name)))?;
+        let mut items = f.options;
+        items.remove(at);
+        write(c, name, |f| replace_items(f, items))?;
         Ok(JsValue::undefined())
     }
 
     let rw = Attribute::CONFIGURABLE | Attribute::ENUMERABLE;
     let set_action = NativeFunction::from_copy_closure_with_captures(set_action, n.clone());
     let set_items = NativeFunction::from_copy_closure_with_captures(set_items, n.clone());
+    let clear_items = NativeFunction::from_copy_closure_with_captures(clear_items, n.clone());
+    let insert_item_at = NativeFunction::from_copy_closure_with_captures(insert_item_at, n.clone());
+    let delete_item_at = NativeFunction::from_copy_closure_with_captures(delete_item_at, n.clone());
     let get_item_at = NativeFunction::from_copy_closure_with_captures(get_item_at, n.clone());
     let is_box_checked = NativeFunction::from_copy_closure_with_captures(is_box_checked, n.clone());
     let check_this_box = NativeFunction::from_copy_closure_with_captures(check_this_box, n.clone());
@@ -362,11 +402,10 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     // Keep this back-reference non-enumerable so JSON.stringify(field) does not
     // recurse through its document. See the Acrobat API Reference, Field.doc.
     let document = ctx.global_object();
-    ObjectInitializer::new(ctx)
+    let object = ObjectInitializer::new(ctx)
         .property(js_string!("doc"), document, Attribute::READONLY)
         .accessor(js_string!("value"), Some(value_get), Some(value_set), rw)
         .accessor(js_string!("valueAsString"), Some(as_string), None, rw)
-        .accessor(js_string!("defaultValue"), Some(default), None, rw)
         .accessor(js_string!("type"), Some(kind), None, rw)
         .accessor(js_string!("name"), Some(fname), None, rw)
         .accessor(js_string!("readonly"), Some(readonly_get), Some(readonly_set), rw)
@@ -374,9 +413,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("display"), Some(display_get), Some(display_set), rw)
         .accessor(js_string!("hidden"), Some(hidden_get), Some(hidden_set), rw)
         .accessor(js_string!("numItems"), Some(num_items), None, rw)
-        .accessor(js_string!("charLimit"), Some(char_limit), None, rw)
         .accessor(js_string!("exportValues"), Some(export_values), None, rw)
-        .accessor(js_string!("currentValueIndices"), Some(indices), None, rw)
         .accessor(js_string!("textColor"), Some(text_color_get), Some(text_color_set), rw)
         .accessor(js_string!("fillColor"), Some(fill_color_get), Some(fill_color_set), rw)
         .accessor(js_string!("textSize"), Some(text_size_get), Some(text_size_set), rw)
@@ -391,11 +428,17 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .function(set_focus, js_string!("setFocus"), 0)
         .function(set_action, js_string!("setAction"), 2)
         .function(set_items, js_string!("setItems"), 1)
+        .function(clear_items, js_string!("clearItems"), 0)
+        .function(insert_item_at, js_string!("insertItemAt"), 3)
+        .function(delete_item_at, js_string!("deleteItemAt"), 1)
         .function(button_get_icon, js_string!("buttonGetIcon"), 1)
         .function(button_set_icon, js_string!("buttonSetIcon"), 2)
         .function(button_get_caption, js_string!("buttonGetCaption"), 1)
         .function(button_set_caption, js_string!("buttonSetCaption"), 2)
-        .build()
+        .build();
+    // Defining plain properties on a new ordinary object cannot fail.
+    let _ = crate::field_props::install(&object, &n, ctx);
+    object
 }
 
 /// The triggers `field.setAction` takes (Acrobat JavaScript reference, Field.setAction).
@@ -405,6 +448,23 @@ const SET_ACTION_TRIGGERS: [&str; 10] =
 /// script must not grow a field without bound.
 const MAX_ITEMS: usize = 10_000;
 const MAX_ITEM_BYTES: usize = 1 << 20;
+
+/// The field, if it is a combo box or list box; `method` names the call that needs one.
+fn choice(c: &Context, name: &FieldKey, method: &str) -> JsResult<FieldState> {
+    let f = read(c, name)?;
+    if !matches!(f.kind, FieldType::ComboBox | FieldType::ListBox) {
+        return Err(error(format!("{method}: {} is not a combo box or list box", f.name)));
+    }
+    Ok(f)
+}
+
+/// Give a choice field new items (export value, text). The value stays when an item still has
+/// it, and otherwise becomes the first item's, or nothing when there are none (#269).
+fn replace_items(f: &mut FieldState, items: Vec<(String, String)>) {
+    let kept: Vec<String> = f.value.iter().filter(|v| items.iter().any(|(export, _)| export == *v)).cloned().collect();
+    f.value = if kept.is_empty() { items.first().map(|(export, _)| vec![export.clone()]).unwrap_or_default() } else { kept };
+    f.options = items;
+}
 
 // ── the document (global object) ────────────────────────────────────────────────────────────
 
@@ -416,8 +476,12 @@ pub(crate) fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     }
     // A parent name (e.g. "total" for "total.0"): its first kid stands in, as for groups.
     let prefix = format!("{name}.");
-    let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| f.name.clone());
-    Ok(kid.map_or(JsValue::null(), |k| field_object(ctx, &k).into()))
+    // Its own object, as `getArray` and `name` answer for the parent.
+    let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| (f.name.clone(), f.object_id, f.instance_id));
+    let Some((kid, id, token)) = kid else { return Ok(JsValue::null()) };
+    let object = field_object_new(ctx, &kid, id, token);
+    crate::field_props::as_group(&object, &name, ctx)?;
+    Ok(object.into())
 }
 
 pub(crate) fn get_nth_field_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
@@ -490,8 +554,7 @@ pub(crate) fn page_num_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     let mut h = host(ctx)?.borrow_mut();
     let last = h.doc.num_pages.saturating_sub(1);
     let p = (n.max(0.0) as usize).min(last);
-    h.doc.page = p;
-    h.request(Request::GoToPage(p));
+    h.navigate_to_page(p);
     Ok(JsValue::undefined())
 }
 

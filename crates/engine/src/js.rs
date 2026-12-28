@@ -341,6 +341,20 @@ const AF_RULES: pdfcraft_js::AfRules = {
     pdfcraft_js::AfRules { format: shown, keystroke, range }
 };
 
+/// The font of default appearance `da` as `textFont` names it: a standard font by its name, any
+/// other by its resource name.
+fn text_font(da: &str) -> String {
+    let words: Vec<&str> = da.split_whitespace().collect();
+    let name = words.windows(3).find_map(|w| (w.get(2) == Some(&"Tf")).then(|| w.first()?.strip_prefix('/')).flatten()).unwrap_or("Helv");
+    match name {
+        "Helv" => "Helvetica",
+        "TiRo" => "Times-Roman",
+        "Cour" => "Courier",
+        other => other,
+    }
+    .to_string()
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -358,6 +372,21 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         FieldKind::CheckBox | FieldKind::Radio => f.widgets.iter().filter_map(|w| w.on_state.clone()).map(|o| (o.clone(), o)).collect(),
         _ => f.options.clone(),
     };
+    s.flags = f.flags;
+    s.alignment = f.quadding;
+    s.rotation = f.widgets.first().map_or(0, |w| w.rotation);
+    s.pages = f.widgets.iter().map(|w| w.page.map_or(-1, |p| p as i64)).collect();
+    if matches!(f.kind, FieldKind::CheckBox | FieldKind::Radio) {
+        s.mark_style = pdfcraft_forms::check_style(doc, f).label().to_lowercase();
+    }
+    s.highlight = match f.widgets.first().and_then(|w| doc.get(w.obj).as_dict().and_then(|d| d.name(b"H").map(<[u8]>::to_vec))).as_deref() {
+        Some(b"N") => "none",
+        Some(b"O") => "outline",
+        Some(b"P" | b"T") => "push",
+        _ => "invert",
+    }
+    .into();
+    s.text_font = text_font(&f.da);
     s.caption = f.widgets.first().and_then(|w| w.caption.clone());
     s.caption_mixed = f.widgets.iter().any(|w| w.caption != s.caption);
     s.line_width = look.width;
@@ -459,6 +488,14 @@ fn changes(
                 caption: (a.caption != b.caption || (a.caption_written && b.caption_mixed)).then(|| a.caption.clone()).flatten(),
                 options: (a.options != b.options).then(|| a.options.clone()),
                 actions: a.actions.clone(),
+                flags: (0..u32::BITS).map(|i| 1u32 << i).filter(|bit| (a.flags ^ b.flags) & bit != 0).map(|bit| (bit, a.flags & bit != 0)).collect(),
+                char_limit: (a.char_limit != b.char_limit).then_some(a.char_limit),
+                default: (a.default != b.default).then(|| a.default.first().cloned()),
+                alignment: (a.alignment != b.alignment).then_some(a.alignment),
+                rotation: (a.rotation != b.rotation).then_some(a.rotation),
+                mark_style: (a.mark_style != b.mark_style).then(|| a.mark_style.clone()),
+                highlight: (a.highlight != b.highlight).then(|| a.highlight.clone()),
+                text_font: (a.text_font != b.text_font).then(|| a.text_font.clone()),
             };
             (c.value.is_some()
                 || c.read_only.is_some()
@@ -475,6 +512,8 @@ fn changes(
                 || c.user_name.is_some()
                 || c.icon.is_some()
                 || c.options.is_some()
+                || c.has_props()
+                || c.highlight.is_some()
                 || !c.actions.is_empty())
             .then_some(c)
         })
@@ -584,6 +623,8 @@ impl JsRunner {
         let mut current = Self::new(cos, &self.doc.file_name, self.doc.runtime_highlight);
         current.doc.zoom = self.doc.zoom;
         current.doc.page = self.doc.page;
+        current.doc.file_size = self.doc.file_size;
+        current.doc.dirty = self.doc.dirty;
         current.doc.layers = std::mem::take(&mut self.doc.layers);
         self.doc = current.doc;
         self.doc_scripts = current.doc_scripts;
@@ -607,6 +648,10 @@ impl JsRunner {
         let (data_objects, data_objects_refused) = data_objects(cos);
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
+            file_size: cos.bytes().len(),
+            dirty: false,
+            doc_id: doc_id(cos),
+            base_url: base_url(cos),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
@@ -642,6 +687,14 @@ impl JsRunner {
             snapshot_fields: Default::default(),
             last_snapshot: None,
         }
+    }
+
+    /// A runner for an open document, whose working graph may include changes never saved to the file.
+    pub(crate) fn for_document(cos: &pdfcraft_cos::Document, doc: &crate::Document, highlight: bool) -> Self {
+        let mut runner = Self::new(cos, &doc.name, highlight);
+        runner.doc.file_size = doc.file_bytes().len();
+        runner.doc.dirty = doc.dirty;
+        runner
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -705,13 +758,35 @@ pub(crate) fn data_objects(cos: &pdfcraft_cos::Document) -> (std::sync::Arc<[pdf
     (list, refused)
 }
 
-/// The Info dictionary as `this.info` keys (lower-case).
+/// The file identifiers (`/ID`) in hexadecimal.
+fn doc_id(cos: &pdfcraft_cos::Document) -> Vec<String> {
+    let Some(id) = cos.trailer().get(b"ID").map(|v| cos.resolve(v)) else { return Vec::new() };
+    let Some(parts) = id.as_array() else { return Vec::new() };
+    let hex = |v: &pdfcraft_cos::Object| cos.resolve(v).as_string().map(|s| s.bytes.iter().map(|b| format!("{b:02X}")).collect::<String>());
+    parts.iter().take(2).filter_map(hex).collect()
+}
+
+/// The base address of the document's relative links (`/URI /Base`).
+fn base_url(cos: &pdfcraft_cos::Document) -> String {
+    cos.root()
+        .and_then(|root| cos.get(root).as_dict().and_then(|d| d.get(b"URI").map(|v| cos.resolve(v))))
+        .and_then(|uri| uri.as_dict().and_then(|d| d.get(b"Base").map(|v| cos.resolve(v))))
+        .and_then(|base| base.as_string().map(|s| s.to_text()))
+        .unwrap_or_default()
+}
+
+/// The Info dictionary as `this.info` keys: lower-case, then as the file spells them.
 fn info(cos: &pdfcraft_cos::Document) -> Vec<(String, String)> {
     let Some(d) = cos.trailer().get(b"Info").map(|i| cos.resolve(i)).and_then(|i| i.as_dict().cloned()) else { return Vec::new() };
     d.iter()
         .filter_map(|(k, v)| match &*cos.resolve(v) {
-            pdfcraft_cos::Object::String(s) => Some((String::from_utf8_lossy(k).to_lowercase(), s.to_text())),
+            pdfcraft_cos::Object::String(s) => Some((String::from_utf8_lossy(k).into_owned(), s.to_text())),
             _ => None,
+        })
+        .flat_map(|(key, value)| {
+            let lower = key.to_lowercase();
+            let spelled = (lower != key).then(|| (key, value.clone()));
+            std::iter::once((lower, value)).chain(spelled)
         })
         .collect()
 }
@@ -1279,7 +1354,7 @@ impl Session {
             let ((), out) = ran?;
             return Ok(xfa_click_outcome(out));
         }
-        let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
+        let mut runner = JsRunner::for_document(&cos, doc, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
@@ -1329,6 +1404,14 @@ impl Session {
                 caption,
                 options,
                 actions,
+                flags,
+                char_limit,
+                default,
+                alignment,
+                rotation,
+                mark_style,
+                highlight,
+                text_font,
             } = c;
             read_only.is_some()
                 || required.is_some()
@@ -1345,6 +1428,14 @@ impl Session {
                 || caption.is_some()
                 || options.is_some()
                 || !actions.is_empty()
+                || !flags.is_empty()
+                || char_limit.is_some()
+                || default.is_some()
+                || alignment.is_some()
+                || rotation.is_some()
+                || mark_style.is_some()
+                || highlight.is_some()
+                || text_font.is_some()
         };
         let console = target.is_none() && event_name.is_none() && !opening;
         // Without fill-forms permission too, the edit's own check names that refusal.
@@ -1896,7 +1987,7 @@ impl Session {
                 .map_err(|e| EditError::Invalid(e.to_string()))?,
         };
         let cos = &cos;
-        let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        let mut runner = JsRunner::for_document(cos, doc, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
@@ -2006,7 +2097,7 @@ impl Session {
         if let Some(som) = xfa_click_som(doc, cos, target, target_id) {
             return self.start_xfa_click(id, som);
         }
-        let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        let mut runner = JsRunner::for_document(cos, doc, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);

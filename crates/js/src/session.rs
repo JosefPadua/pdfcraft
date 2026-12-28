@@ -682,6 +682,36 @@ mod tests {
         Job { script: String::new(), event: Event { kind: "App".into(), ..Event::doc("Timer") }, timer: Some(id), ..job("") }
     }
     #[test]
+    fn global_properties_live_only_in_their_document_realm() {
+        let mut first = ScriptSession::default();
+        let mut second = ScriptSession::default();
+        let write = first.run(job("global.counter = 7; global.record = { name: 'first' };"), &[]);
+        assert_eq!(write.error, None);
+        let read = first.run(job("console.println(global.counter); console.println(global.record.name);"), &[]);
+        assert_eq!(read.error, None);
+        assert_eq!(read.console, ["7", "first"]);
+        let isolated = second.run(job("console.println(typeof global.counter); console.println(typeof global.record);"), &[]);
+        assert_eq!(isolated.error, None);
+        assert_eq!(isolated.console, ["undefined", "undefined"]);
+        let delete = first.run(job("delete global.counter; console.println(typeof global.counter);"), &[]);
+        assert_eq!(delete.error, None);
+        assert_eq!(delete.console, ["undefined"]);
+        first = first.fresh_realm();
+        let reset = first.run(job("console.println(typeof global.record);"), &[]);
+        assert_eq!(reset.error, None);
+        assert_eq!(reset.console, ["undefined"]);
+    }
+
+    #[test]
+    fn global_persistence_and_subscriptions_do_nothing() {
+        let mut session = ScriptSession::default();
+        let kept = session
+            .run(job("global.counter = 1; global.setPersistent('counter', true); global.subscribe('counter', function () {}); global.counter;"), &[]);
+        assert_eq!(kept.error, None);
+        assert_eq!(kept.result.as_deref(), Some("1"));
+    }
+
+    #[test]
     /// A layer the document scripts turn as the realm starts is reported, and the job's own
     /// script sees it as they left it (#8277).
     fn layers_the_document_scripts_turn_are_reported() {
@@ -825,15 +855,27 @@ mod tests {
     #[test]
     fn persistent_document_properties_follow_the_current_snapshot() {
         let mut session = ScriptSession::default();
-        let source = "[numPages,documentFileName,info.title,init,buffer].join('/');";
+        let source = "[numPages,documentFileName,filesize,info.title,init,buffer].join('/');";
         let mut first = job(source);
-        first.doc = DocInfo { num_pages: 1, file_name: "before.pdf".into(), info: vec![("title".into(), "Before".into())], ..Default::default() };
-        assert_eq!(session.run(first, &[]).result.as_deref(), Some("1/before.pdf/Before/1/"));
+        first.doc = DocInfo {
+            num_pages: 1,
+            file_name: "before.pdf".into(),
+            file_size: 1000,
+            info: vec![("title".into(), "Before".into())],
+            ..Default::default()
+        };
+        assert_eq!(session.run(first, &[]).result.as_deref(), Some("1/before.pdf/1000/Before/1/"));
         assert_eq!(session.run(job("buffer='kept';"), &[]).error, None);
         let mut next = job(source);
-        next.doc = DocInfo { num_pages: 7, file_name: "after.pdf".into(), info: vec![("title".into(), "After".into())], ..Default::default() };
-        assert_eq!(session.run(next, &[]).result.as_deref(), Some("7/after.pdf/After/1/kept"));
-        let mut removed = job("numPages===0 && documentFileName==='' && typeof info.title==='undefined' && buffer==='kept';");
+        next.doc = DocInfo {
+            num_pages: 7,
+            file_name: "after.pdf".into(),
+            file_size: 1234,
+            info: vec![("title".into(), "After".into())],
+            ..Default::default()
+        };
+        assert_eq!(session.run(next, &[]).result.as_deref(), Some("7/after.pdf/1234/After/1/kept"));
+        let mut removed = job("numPages===0 && documentFileName==='' && filesize===0 && typeof info.title==='undefined' && buffer==='kept';");
         removed.doc = DocInfo::default();
         assert_eq!(session.run(removed, &[]).result.as_deref(), Some("true"));
     }

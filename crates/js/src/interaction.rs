@@ -139,6 +139,10 @@ pub(crate) fn menu_with(args: &[JsValue], ask: Ask, ctx: &mut Context) -> JsResu
     for a in args {
         items.push(read_menu(a, ctx, 0, &mut remaining)?);
     }
+    pick(items, ask, ctx)
+}
+/// Show `items` and return the picked one's value, or null.
+fn pick(items: Vec<MenuItem>, ask: Ask, ctx: &mut Context) -> JsResult<JsValue> {
     // A menu with no items has nothing to pick: it answers null at once, without showing an empty
     // menu or using up a later menu's answer, but still counts toward the prompt limit (#2081).
     if items.is_empty() {
@@ -150,6 +154,41 @@ pub(crate) fn menu_with(args: &[JsValue], ask: Ask, ctx: &mut Context) -> JsResu
         Some(_) => Err(error("invalid popup menu selection")),
         None => Ok(JsValue::null()),
     }
+}
+/// One `app.popUpMenu` argument: an item's name, or an array of a submenu's title and its items.
+fn read_simple_menu(value: &JsValue, ctx: &mut Context, depth: usize, remaining: &mut usize) -> JsResult<MenuItem> {
+    if depth > 16 || *remaining == 0 {
+        return Err(error("popup menu exceeds its size or depth limit"));
+    }
+    *remaining -= 1;
+    let Some(list) = value.as_object().filter(crate::JsObject::is_array) else {
+        let name = menu_text(value, ctx)?;
+        return Ok(MenuItem { value: name.clone(), name, enabled: true, marked: false, children: Vec::new() });
+    };
+    let list = JsArray::from_object(list)?;
+    let len = list.length(ctx)?;
+    if len > *remaining as u64 {
+        return Err(error("popup menu has too many entries"));
+    }
+    let name = menu_text(&list.get(0, ctx)?, ctx)?;
+    let mut children = Vec::new();
+    for i in 1..len {
+        children.push(read_simple_menu(&list.get(i, ctx)?, ctx, depth + 1, remaining)?);
+    }
+    Ok(MenuItem { value: name.clone(), name, enabled: true, marked: false, children })
+}
+/// `app.popUpMenu(…)`: a menu of plain names; the name picked, or null.
+pub(crate) fn simple_popup_menu(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    simple_menu_with(args, |prompt, _| ask(prompt), ctx)
+}
+/// [`simple_popup_menu`] asked with `ask`.
+pub(crate) fn simple_menu_with(args: &[JsValue], ask: Ask, ctx: &mut Context) -> JsResult<JsValue> {
+    let mut remaining = 1024;
+    let mut items = Vec::new();
+    for a in args {
+        items.push(read_simple_menu(a, ctx, 0, &mut remaining)?);
+    }
+    pick(items, ask, ctx)
 }
 /// `app.execDialog(monitor)`: show the form's own dialog.
 pub(crate) fn exec_dialog(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

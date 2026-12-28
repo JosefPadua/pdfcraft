@@ -28,6 +28,50 @@ fn go(script: &str, event: &Event) -> Outcome {
 }
 
 #[test]
+fn document_info_dates_accept_hour_only_offsets() {
+    let mut d = doc();
+    for (zone, expected) in [
+        ("+05'00'", "2024-02-28T20:00:00.000Z"),
+        ("+05", "2024-02-28T20:00:00.000Z"),
+        ("+05'", "2024-02-28T20:00:00.000Z"),
+        ("-05", "2024-02-29T06:00:00.000Z"),
+    ] {
+        d.info = vec![("creationdate".into(), format!("D:20240229010000{zone}"))];
+        let o = run("this.info.creationdate.toISOString()", &Event::doc("Open"), &d, &[], &[], Limits::default());
+        assert_eq!(o.error, None, "{zone}");
+        assert_eq!(o.result.as_deref(), Some(expected), "{zone}");
+    }
+}
+
+#[test]
+fn document_info_dates_keep_malformed_offsets_as_text() {
+    let mut d = doc();
+    for zone in ["+5", "+05'3", "+05x", "+05''", "+24", "-05'60'", "+0é", "+05'٣"] {
+        let raw = format!("D:20240229010000{zone}");
+        d.info = vec![("moddate".into(), raw.clone())];
+        let o = run("this.info.moddate", &Event::doc("Open"), &d, &[], &[], Limits::default());
+        assert_eq!(o.error, None, "{zone}");
+        assert_eq!(o.result.as_deref(), Some(raw.as_str()), "{zone}");
+    }
+}
+
+#[test]
+fn document_info_dates_honor_pdf_offsets() {
+    let mut d = doc();
+    d.info = vec![
+        ("creationdate".into(), "D:20240229010000+05'30'".into()),
+        ("moddate".into(), "D:20240301010000Z".into()),
+        ("title".into(), "D:20240301010000Z".into()),
+    ];
+    let script = "var i = this.info; [i.creationdate.toISOString(), i.moddate.toISOString(), typeof i.title].join('|')";
+    let o = run(script, &Event::doc("Open"), &d, &[], &[], Limits::default());
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("2024-02-28T19:30:00.000Z|2024-03-01T01:00:00.000Z|string"));
+    d.info = vec![("moddate".into(), "D:20240231010101Z".into())];
+    assert_eq!(run("this.info.moddate", &Event::doc("Open"), &d, &[], &[], Limits::default()).result.as_deref(), Some("D:20240231010101Z"));
+}
+
+#[test]
 fn calculate_now_reports_errors_and_continues() {
     let calculations = vec![(0, "getField('price').value = 'partial'; throw new Error('broken');".into()), (1, "event.value = 'ok';".into())];
     let state = Arc::new(vec![
@@ -3688,6 +3732,33 @@ mod menu_items {
         );
     }
 
+    #[test]
+    fn exec_menu_item_page_navigation_is_relative_and_bounded() {
+        let document = DocInfo { page: 1, ..doc() };
+        let script = "var pages = []; for (var name of ['NextPage', 'NextPage', 'PrevPage', 'FirstPage', 'PrevPage', 'LastPage']) { \
+            app.execMenuItem(name); pages.push(this.pageNum); } JSON.stringify(pages);";
+        let out = run(script, &Event::field("Mouse Up", "total", ""), &document, &fields(), &[], Limits::default());
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.result.as_deref(), Some("[2,2,1,0,0,2]"));
+        assert_eq!(out.requests, [Request::GoToPage(2), Request::GoToPage(1), Request::GoToPage(0), Request::GoToPage(2)]);
+        let empty = DocInfo { num_pages: 0, page: 0, ..document };
+        let out = run(script, &Event::doc("Console"), &empty, &[], &[], Limits::default());
+        assert!(out.requests.is_empty(), "the document has no pages to navigate to");
+        assert_eq!(out.result.as_deref(), Some("[0,0,0,0,0,0]"));
+    }
+
+    #[test]
+    fn a_dropped_page_navigation_request_leaves_the_script_page_unchanged() {
+        let script = format!(
+            "for (var i = 0; i < {}; i++) app.execMenuItem('Print'); app.execMenuItem('NextPage'); this.pageNum = 2; this.pageNum;",
+            crate::xfa::MAX_EFFECTS
+        );
+        let out = go(&script, &Event::doc("Console"));
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.result.as_deref(), Some("0"));
+        assert!(!out.requests.iter().any(|r| matches!(r, Request::GoToPage(_))));
+    }
+
     /// `app.execMenuItem` works in XFA scripts too: a click shows the attachments panel.
     #[test]
     fn xfa_scripts_show_the_attachments_panel() {
@@ -4321,4 +4392,140 @@ fn set_items_and_set_action_change_the_field() {
         let out = go(script, &event);
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
+}
+
+/// A dependent drop-down empties a list and fills it again one item at a time (#8702):
+/// `clearItems` takes the items and the value, `insertItemAt` puts an item at the top by
+/// default and at the end for -1, and `deleteItemAt` with no index removes the selected item.
+#[test]
+fn choice_item_methods_rebuild_a_list() {
+    let event = Event::doc("Console");
+    let out = go(
+        "var f = getField('size'); f.setItems(['old']); f.clearItems(); var empty = f.numItems + ':' + f.value; \
+         f.insertItemAt('Middle', 'm'); f.insertItemAt('Top', 't'); f.insertItemAt('End', 'e', -1); f.insertItemAt('Far', 'f', 99); \
+         var built = f.exportValues.join(',') + ':' + f.value; f.deleteItemAt(); f.deleteItemAt(0); \
+         [empty, built, f.exportValues.join(','), f.getItemAt(0, false), f.value].join('|');",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("0:|t,m,e,f:m|e,f|End|e"));
+    let size = out.changed.iter().find(|f| f.name == "size").unwrap();
+    assert_eq!(size.options, [("e".into(), "End".into()), ("f".into(), "Far".into())]);
+
+    for (script, expected) in [
+        ("getField('price').clearItems();", "not a combo box or list box"),
+        ("getField('price').insertItemAt('a');", "not a combo box or list box"),
+        ("getField('size').deleteItemAt(5);", "no such item"),
+        ("var f = getField('size'); f.clearItems(); f.deleteItemAt();", "no such item"),
+        ("var f = getField('size'); var a = []; a.length = 10000; f.setItems(a); f.insertItemAt('x');", "at most"),
+    ] {
+        let out = go(script, &event);
+        assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
+    }
+}
+
+/// `insertItemAt` and `deleteItemAt` edit the items as they are after converting their
+/// arguments, which can run script that changes them (#8702).
+#[test]
+fn choice_item_methods_keep_changes_made_while_converting_arguments() {
+    let event = Event::doc("Console");
+    for (script, expected) in [
+        (
+            "var f = getField('size'); f.setItems(['a', 'b']); \
+          f.insertItemAt({ toString: function () { f.clearItems(); return 'x'; } }); f.exportValues.join(',');",
+            "x",
+        ),
+        (
+            "var f = getField('size'); f.setItems(['a', 'b']); \
+          f.deleteItemAt({ valueOf: function () { f.setItems(['p', 'q', 'r']); return 1; } }); f.exportValues.join(',');",
+            "p,r",
+        ),
+    ] {
+        let out = go(script, &event);
+        assert_eq!(out.error, None, "{script}: {out:?}");
+        assert_eq!(out.result.as_deref(), Some(expected), "{script}");
+    }
+}
+
+/// The properties of `field_props`: each reads back what a script set, a field of another type
+/// refuses it, and a value outside the range changes nothing.
+#[test]
+fn field_option_properties_read_back_and_check_their_field() {
+    let event = Event::doc("Console");
+    let out = go(
+        "var t = getField('price'), a = getField('agree'), z = getField('size'); \
+         t.multiline = true; t.doNotScroll = true; t.multiline = false; t.charLimit = 5; t.alignment = 'right'; t.rotation = 90; \
+         t.defaultValue = 7; t.textFont = font.TimesB; t.print = false; a.style = style.st; z.editable = true; z.currentValueIndices = 2; \
+         [t.multiline, t.doNotScroll, t.charLimit, t.alignment, t.rotation, t.defaultValue, t.textFont, t.print, t.display === display.noPrint, \
+          a.style, a.multiline, z.editable, z.value, z.currentValueIndices, t.page].join('|');",
+        &event,
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("false|true|5|right|90|7|Times-Roman|false|true|star||true|l|2|-1"));
+    let price = out.changed.iter().find(|f| f.name == "price").unwrap();
+    assert_eq!((price.flags, price.char_limit, price.alignment, price.rotation), (1 << 23, Some(5), 2, 90));
+
+    for (script, expected) in [
+        ("getField('agree').multiline = true;", "no multiline property"),
+        ("getField('price').style = 'star';", "no style property"),
+        ("getField('price').charLimit = -1;", "charLimit must be"),
+        ("getField('price').rotation = 45;", "rotation must be"),
+        ("getField('price').alignment = 'middle';", "alignment must be"),
+        ("getField('price').textFont = font.ZapfD;", "textFont must be"),
+        ("getField('size').currentValueIndices = 9;", "no item 9"),
+        ("getField('size').currentValueIndices = [0, 1];", "one selected item"),
+    ] {
+        let out = go(script, &event);
+        assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
+        assert!(out.changed.is_empty(), "{script}: {out:?}");
+    }
+}
+
+/// `getField` of a parent name lists its fields with `getArray`; a field lists itself.
+#[test]
+fn get_array_lists_the_fields_under_a_parent_name() {
+    let field = |name: &str, value: &str| FieldState::new(name, FieldType::Text, vec![value.into()]);
+    let fields = [field("line.a", "1"), field("line.b", "2"), field("lines", "9")];
+    let script = "var sum = 0, a = getField('line').getArray(); for (var i = 0; i < a.length; i++) { sum += a[i].value; a[i].value = 0; } \
+                  [sum, a[1].name, getField('line').name, getField('line.a').name, getField('lines').getArray().length].join('|');";
+    let out = run(script, &Event::doc("Console"), &doc(), &fields, &[], Limits::default());
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("3|line.b|line|line.a|1"));
+    assert_eq!(out.changed.len(), 2);
+}
+
+/// The document properties scripts test and set, and a form's own variables of the same names.
+#[test]
+fn document_properties_read_the_snapshot_and_yield_to_form_variables() {
+    let doc = DocInfo {
+        dirty: true,
+        doc_id: vec!["0A".into(), "FF".into()],
+        base_url: "https://example.com/".into(),
+        info: vec![("title".into(), "Order".into()), ("Title".into(), "Order".into())],
+        ..doc()
+    };
+    let read = "[this.dirty, docID.join(), baseURL, path, external, calculate, info.Title, info.title, Object.keys(info).join()].join('|');";
+    let out = run(read, &Event::doc("Console"), &doc, &[], &[], Limits::default());
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("true|0A,FF|https://example.com/|/order.pdf|false|true|Order|Order|title"));
+    let own = "this.dirty = false; this.calculate = false; var path = 'mine'; [this.dirty, calculate, path].join('|');";
+    let out = run(own, &Event::doc("Console"), &doc, &[], &[], Limits::default());
+    assert_eq!((out.error, out.result.as_deref()), (None, Some("false|false|mine")));
+}
+
+/// `app.popUpMenu` takes names and nested arrays, and gives the name picked.
+#[test]
+fn a_simple_popup_menu_reads_names_and_submenus() {
+    use crate::interaction::{MenuItem, Prompt};
+    fn pick(prompt: Prompt, _: &mut Context) -> JsResult<Option<String>> {
+        let Prompt::Menu(items) = prompt else { panic!("a menu") };
+        let names = |items: &[MenuItem]| items.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&items), ["One", "-", "More"]);
+        assert_eq!(names(&items[2].children), ["Two", "Three"]);
+        Ok(Some("Three".into()))
+    }
+    let mut ctx = Context::default();
+    let args = ["'One'", "'-'", "['More', 'Two', 'Three']"].map(|a| ctx.eval(Source::from_bytes(a)).unwrap());
+    let picked = crate::interaction::simple_menu_with(&args, pick, &mut ctx).unwrap();
+    assert_eq!(picked.as_string().unwrap().to_std_string_escaped(), "Three");
 }

@@ -201,8 +201,7 @@ fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
     Ok(JsValue::undefined())
 }
 
-/// What `app.execMenuItem(name)` asks for, for the menu items forms use: the side panels, Print
-/// and Save As. Other items do nothing.
+/// Menu requests shared by AcroForm and XFA scripts: the side panels, Print and Save As.
 pub(crate) fn menu_item(name: &str) -> Option<Request> {
     Some(match name {
         "ShowHideFileAttachment" => Request::ShowPanel(Panel::Attachments),
@@ -218,12 +217,26 @@ pub(crate) fn menu_item(name: &str) -> Option<Request> {
     })
 }
 
-/// `app.execMenuItem(name)`: queues the request [`menu_item`] gives for the name (Save opens
+/// `app.execMenuItem(name)`: navigate by page, or queue the shared menu request (Save opens
 /// Save As too); an unknown name does nothing.
 fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let item = text(&arg(args, 0), ctx)?;
-    if let Some(r) = menu_item(&item) {
-        host(ctx)?.borrow_mut().request(r);
+    let mut h = host(ctx)?.borrow_mut();
+    let last = h.doc.num_pages.saturating_sub(1);
+    let current = h.doc.page.min(last);
+    let page = match item.as_str() {
+        "NextPage" => Some(current.saturating_add(1).min(last)),
+        "PrevPage" => Some(current.saturating_sub(1)),
+        "FirstPage" => Some(0),
+        "LastPage" => Some(last),
+        _ => None,
+    };
+    if let Some(page) = page {
+        if h.doc.num_pages > 0 && h.doc.page != page {
+            h.navigate_to_page(page);
+        }
+    } else if let Some(r) = menu_item(&item) {
+        h.request(r);
     }
     Ok(JsValue::undefined())
 }
@@ -557,9 +570,83 @@ fn num_pages_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
     Ok(JsValue::from(host(ctx)?.borrow().doc.num_pages as f64))
 }
 
+/// Full PDF timestamps with an explicit zone (ISO 32000-2, 7.9.4).
+/// Keep incomplete, unzoned or malformed values as text instead of guessing an instant.
+fn info_millis(value: &str) -> Option<i64> {
+    let raw = value.strip_prefix("D:")?;
+    let digits = raw.get(..14)?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) || digits.get(12..)?.parse::<u8>().ok()? > 59 {
+        return None;
+    }
+    let local = chrono::NaiveDateTime::parse_from_str(digits, "%Y%m%d%H%M%S").ok()?;
+    let offset = match raw.get(14..)? {
+        "Z" => 0,
+        zone => {
+            let zone = zone.strip_suffix("'").unwrap_or(zone);
+            let sign = match zone.get(..1)? {
+                "+" => 1,
+                "-" => -1,
+                _ => return None,
+            };
+            let h = zone.get(1..3)?;
+            let m = match zone.get(3..)? {
+                "" => "00",
+                suffix => suffix.strip_prefix('\'')?,
+            };
+            if m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let hours = h.parse::<i32>().ok()?;
+            let minutes = m.parse::<i32>().ok()?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            sign * (hours * 3600 + minutes * 60)
+        }
+    };
+    Some(local.and_local_timezone(chrono::FixedOffset::east_opt(offset)?).single()?.timestamp_millis())
+}
+
 /// Read the current file name, including a completed Save As in this retained realm.
 fn document_file_name_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(s(&host(ctx)?.borrow().doc.file_name))
+}
+
+/// Read the byte length recorded for this event's file snapshot.
+fn file_size_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(host(ctx)?.borrow().doc.file_size as f64))
+}
+
+/// `this.dirty`: whether the document has unsaved changes.
+fn dirty_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(host(ctx)?.borrow().doc.dirty))
+}
+/// `this.dirty = …` is what the script reads back. The application goes on asking to save
+/// changes it knows of: a script must not make them get lost silently.
+fn dirty_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    host(ctx)?.borrow_mut().doc.dirty = arg(args, 0).to_boolean();
+    Ok(JsValue::undefined())
+}
+/// `this.docID`: the permanent and the changing file identifier.
+fn doc_id_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let ids: Vec<JsValue> = host(ctx)?.borrow().doc.doc_id.iter().map(|id| s(id)).collect();
+    Ok(JsArray::from_iter(ids, ctx).into())
+}
+fn base_url_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(s(&host(ctx)?.borrow().doc.base_url))
+}
+/// `this.path`: the file's name only. Where the file is on this computer stays private.
+fn path_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(s(&format!("/{}", host(ctx)?.borrow().doc.file_name)))
+}
+/// A form's own global variable named as a read-only document property takes its place.
+fn shadow(_: &JsValue, args: &[JsValue], name: &JsString, ctx: &mut Context) -> JsResult<JsValue> {
+    ctx.global_object().define_property_or_throw(
+        name.clone(),
+        boa_engine::property::PropertyDescriptor::builder().value(arg(args, 0)).writable(true).enumerable(true).configurable(true).build(),
+        ctx,
+    )?;
+    Ok(JsValue::undefined())
 }
 
 /// Build the information object from the current snapshot, omitting metadata removed by edits.
@@ -567,14 +654,26 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     let info = host(ctx)?.borrow().doc.info.clone();
     let mut object = ObjectInitializer::new(ctx);
     for (key, value) in info {
-        object.property(JsString::from(key.as_str()), s(&value), Attribute::all());
+        let property = if (key.eq_ignore_ascii_case("creationdate") || key.eq_ignore_ascii_case("moddate"))
+            && let Some(ms) = info_millis(&value)
+        {
+            let date = super::JsDate::new(object.context());
+            date.set_time(ms as f64, object.context())?;
+            date.into()
+        } else {
+            s(&value)
+        };
+        // The keys are listed in lower case; the names as the file spells them (`info.Title`)
+        // read the same values.
+        let attribute = if key.bytes().any(|b| b.is_ascii_uppercase()) { Attribute::WRITABLE | Attribute::CONFIGURABLE } else { Attribute::all() };
+        object.property(JsString::from(key.as_str()), property, attribute);
     }
     Ok(object.build().into())
 }
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 16] = [
+    let globals: [(&str, usize, NativeFunction); 15] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -585,7 +684,6 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
-        ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
         ("getTemplate", 1, NativeFunction::from_fn_ptr(get_template)),
         ("spawnPageFromTemplate", 5, NativeFunction::from_fn_ptr(spawn_page_from_template)),
         ("exportDataObject", 4, NativeFunction::from_fn_ptr(export_data_object)),
@@ -624,11 +722,28 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, getter) in [
         ("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
         ("documentFileName", document_file_name_get),
+        ("filesize", file_size_get),
         ("info", document_info_get),
         ("dataObjects", crate::data_objects::all),
     ] {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
         global.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
+    }
+    let get = function(ctx, NativeFunction::from_fn_ptr(dirty_get));
+    let set = function(ctx, NativeFunction::from_fn_ptr(dirty_set));
+    global.define_property_or_throw(js_string!("dirty"), PropertyDescriptor::builder().get(get).set(set).configurable(true), ctx)?;
+    for (name, getter) in
+        [("docID", doc_id_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>), ("baseURL", base_url_get), ("path", path_get)]
+    {
+        let name = JsString::from(name);
+        let get = function(ctx, NativeFunction::from_fn_ptr(getter));
+        let set = function(ctx, NativeFunction::from_copy_closure_with_captures(shadow, name.clone()));
+        global.define_property_or_throw(name, PropertyDescriptor::builder().get(get).set(set).configurable(true), ctx)?;
+    }
+    // Calculations run once after a script whatever `calculate` and `delay` say, so a form may
+    // set them freely. `external`: the document isn't shown in a browser.
+    for (name, value) in [("calculate", true), ("delay", false), ("external", false)] {
+        ctx.register_global_property(JsString::from(name), value, Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
     }
     // `this.templates`: every page template, as Template objects (#1429).
     let names: Vec<String> = host(ctx)?.borrow().doc.templates.iter().map(|(n, _)| n.clone()).collect();
@@ -651,6 +766,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .function(NativeFunction::from_fn_ptr(crate::interaction::response), js_string!("response"), 1)
         .function(NativeFunction::from_fn_ptr(launch_url), js_string!("launchURL"), 2)
         .function(NativeFunction::from_fn_ptr(crate::interaction::popup_menu), js_string!("popUpMenuEx"), 0)
+        .function(NativeFunction::from_fn_ptr(crate::interaction::simple_popup_menu), js_string!("popUpMenu"), 0)
         .function(NativeFunction::from_fn_ptr(crate::interaction::exec_dialog), js_string!("execDialog"), 1)
         .function(NativeFunction::from_fn_ptr(open_doc), js_string!("openDoc"), 1)
         .function(NativeFunction::from_fn_ptr(exec_menu_item), js_string!("execMenuItem"), 1)
@@ -689,6 +805,15 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.register_global_property(js_string!("display"), display, rw)?;
     let color = color_object(ctx);
     ctx.register_global_property(js_string!("color"), color, rw)?;
+    // Each retained document context owns its own object; ordinary JavaScript properties survive
+    // between its events and can be deleted. No data crosses into another document or settings, so
+    // keeping a value (`setPersistent`) or watching another document's (`subscribe`) does nothing.
+    let global_values = ObjectInitializer::new(ctx)
+        .function(NativeFunction::from_fn_ptr(noop), js_string!("setPersistent"), 2)
+        .function(NativeFunction::from_fn_ptr(noop), js_string!("subscribe"), 2)
+        .build();
+    ctx.register_global_property(js_string!("global"), global_values, rw)?;
+    crate::field_props::install_constants(ctx)?;
     crate::source::install(ctx)?;
     Ok(())
 }

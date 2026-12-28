@@ -43,6 +43,7 @@ mod af;
 pub use af::{AfFormat, AfRules};
 mod data_objects;
 mod document;
+mod field_props;
 mod format;
 mod globals;
 mod host;

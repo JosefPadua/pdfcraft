@@ -63,6 +63,98 @@ pub struct FieldChange {
     /// JavaScript actions the script installed with `setAction`, by trigger name (`MouseUp`,
     /// `OnFocus`, `Keystroke`, …), each replacing what the field ran for that trigger.
     pub actions: Vec<(String, String)>,
+    /// Field flags (`/Ff` bits from [`crate::flags`]) the script set or cleared.
+    pub flags: Vec<(u32, bool)>,
+    /// `Some(None)`: no limit.
+    pub char_limit: Option<Option<usize>>,
+    /// The value a reset gives, `Some(None)` for none.
+    pub default: Option<Option<String>>,
+    /// `/Q`: 0 left, 1 centre, 2 right.
+    pub alignment: Option<i64>,
+    /// Every widget's rotation in degrees counterclockwise.
+    pub rotation: Option<i64>,
+    /// `check`, `cross`, `diamond`, `circle`, `star` or `square`.
+    pub mark_style: Option<String>,
+    /// `none`, `invert`, `outline` or `push`.
+    pub highlight: Option<String>,
+    /// `Helvetica`, `Times-Roman` or `Courier`.
+    pub text_font: Option<String>,
+}
+
+impl FieldChange {
+    /// Whether the script changed a property [`write_props`] writes.
+    pub fn has_props(&self) -> bool {
+        !self.flags.is_empty()
+            || self.char_limit.is_some()
+            || self.default.is_some()
+            || self.alignment.is_some()
+            || self.rotation.is_some()
+            || self.mark_style.is_some()
+            || self.text_font.is_some()
+    }
+}
+
+/// Write the field properties and highlight change `c` holds. The field as it is afterwards, when
+/// its properties changed.
+fn write_field_props(doc: &mut Document, f: &Field, c: &FieldChange) -> Result<Option<Field>, FormError> {
+    if let Some(highlight) = &c.highlight {
+        let mode = match highlight.as_str() {
+            "none" => "N",
+            "outline" => "O",
+            "push" => "P",
+            _ => "I",
+        };
+        for w in &f.widgets {
+            doc.update_dict(w.obj, |d| d.set(b"H".to_vec(), Object::name(mode)))?;
+        }
+    }
+    if !c.has_props() {
+        return Ok(None);
+    }
+    write_props(doc, f, c)?;
+    Ok(fields(doc).into_iter().find(|x| x.obj == f.obj))
+}
+
+/// Write the field properties change `c` holds, through the same code as the Field Properties
+/// dialog, and redraw the field.
+fn write_props(doc: &mut Document, f: &Field, c: &FieldChange) -> Result<(), FormError> {
+    let mut flags = c.flags.clone();
+    // A comb needs a limit. A script turning one on without it gets a plain field, not an error
+    // that would lose everything else the script did.
+    let limit = c.char_limit.unwrap_or(f.max_len);
+    let comb = flags.iter().rev().find(|(bit, _)| *bit == flags::COMB).map_or(f.has(flags::COMB), |(_, on)| *on);
+    if f.kind == FieldKind::Text && comb && limit.is_none() {
+        flags.push((flags::COMB, false));
+    }
+    let find = |style: &String| crate::CheckStyle::ALL.into_iter().find(|s| s.label().eq_ignore_ascii_case(style));
+    let check_style = match &c.mark_style {
+        Some(style) => Some(find(style).ok_or_else(|| FormError::Invalid("unsupported mark style".into()))?),
+        None => None,
+    };
+    let font = match c.text_font.as_deref() {
+        None => None,
+        Some("Helvetica") => Some(crate::FieldFont::Helvetica),
+        Some("Times-Roman") => Some(crate::FieldFont::Times),
+        Some("Courier") => Some(crate::FieldFont::Courier),
+        Some(_) => return Err(FormError::Invalid("unsupported text font".into())),
+    };
+    let props = crate::FieldProps {
+        flags,
+        max_len: c.char_limit,
+        quadding: c.alignment,
+        default_value: c.default.clone(),
+        check_style,
+        rotation: c.rotation.map(|r| (0, r)),
+        appearance: font.map(|font| crate::LookPatch { font: Some(font), ..Default::default() }),
+        ..Default::default()
+    };
+    crate::author::set_props_object(doc, &f.name, f.obj, &props)?;
+    if let Some(r) = c.rotation {
+        for i in 1..f.widgets.len() {
+            crate::author::set_props_object(doc, &f.name, f.obj, &crate::FieldProps { rotation: Some((i, r)), ..Default::default() })?;
+        }
+    }
+    Ok(())
 }
 
 /// What a script did.
@@ -311,6 +403,9 @@ pub(crate) fn apply_changes(
             }
             None => f,
         };
+        // Then flags and limits, which decide how a value is kept and drawn.
+        let with_props = write_field_props(doc, f, c)?;
+        let f = with_props.as_ref().unwrap_or(f);
         for (trigger, script) in &c.actions {
             set_action(doc, f, trigger, script)?;
         }
