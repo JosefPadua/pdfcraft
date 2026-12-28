@@ -1,6 +1,6 @@
 use super::host::{
     FieldKey, arg, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of, write,
-    write_value,
+    write_each, write_value,
 };
 use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldState, FieldType, Request};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
@@ -30,7 +30,7 @@ pub(crate) fn field_object_by_id(ctx: &mut Context, name: &str, id: Option<u64>)
     if let Some(object) = host(ctx).ok().and_then(|h| h.borrow().objects.get(&key).cloned()) {
         return object;
     }
-    let object = field_object_new(ctx, name, id, token);
+    let object = field_object_new(ctx, name, id, token, None);
     if let Ok(h) = host(ctx)
         && h.borrow().field_keys.contains(&key)
     {
@@ -39,8 +39,8 @@ pub(crate) fn field_object_by_id(ctx: &mut Context, name: &str, id: Option<u64>)
     object
 }
 /// Construct live accessors whose identity survives host snapshot refreshes.
-fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) -> JsObject {
-    let n = (JsString::from(name), id, token);
+fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64, widget: Option<u32>) -> JsObject {
+    let n = (JsString::from(name), id, token, widget);
     let value_get = getter!(ctx, n, |f, c| value_of(&f, c));
     let value_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
@@ -79,7 +79,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let display_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let d = arg(args, 0).to_number(c)? as i32;
-            write(c, name, |f| f.display = d.clamp(0, 3))?;
+            write_each(c, name, |f| f.display = d.clamp(0, 3))?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -88,7 +88,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     let hidden_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let on = arg(args, 0).to_boolean();
-            write(c, name, |f| f.display = if on { DISPLAY_HIDDEN } else { DISPLAY_VISIBLE })?;
+            write_each(c, name, |f| f.display = if on { DISPLAY_HIDDEN } else { DISPLAY_VISIBLE })?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -113,7 +113,8 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let v = strings(&arg(args, 0), c)?;
             charge(c, name, |f| f.fill_color.as_deref().map_or(0, text_bytes), text_bytes(&v))?;
-            write(c, name, |f| f.fill_color = Some(v.into()))?;
+            let v: std::sync::Arc<[String]> = v.into();
+            write_each(c, name, |f| f.fill_color = Some(v.clone()))?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -139,7 +140,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
             if !v.is_finite() || !(0.0..=12.0).contains(&v) {
                 return Err(error("lineWidth must be between 0 and 12"));
             }
-            write(c, name, |f| f.line_width = v)?;
+            write_each(c, name, |f| f.line_width = v)?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -152,7 +153,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
             if !["solid", "dashed", "beveled", "inset", "underline"].contains(&v.as_str()) {
                 return Err(error("unsupported borderStyle"));
             }
-            write(c, name, |f| f.border_style = v)?;
+            write_each(c, name, |f| f.border_style.clone_from(&v))?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -175,7 +176,8 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         /// Read the bounded stroke-colour array for validation at the form writeback boundary.
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
             let colour = strings(&arg(args, 0), c)?;
-            write(c, name, |f| f.stroke_color = Some(colour.into()))?;
+            let colour: std::sync::Arc<[String]> = colour.into();
+            write_each(c, name, |f| f.stroke_color = Some(colour.clone()))?;
             Ok(JsValue::undefined())
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
@@ -233,8 +235,8 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         if host(c)?.borrow().event_name == "Format" {
             return Err(error("buttonSetCaption is not available in a Format event"));
         }
-        write(c, name, |f| {
-            f.caption = Some(caption);
+        write_each(c, name, |f| {
+            f.caption = Some(caption.clone());
             f.caption_written = true;
         })?;
         Ok(JsValue::undefined())
@@ -251,13 +253,13 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     }
     fn is_box_checked(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
         let f = read(c, name)?;
-        let i = arg(args, 0).to_number(c)? as usize;
+        let i = widget_arg(name, args, c)?;
         let on = f.options.get(i).is_some_and(|o| f.value.first() == Some(&o.0));
         Ok(JsValue::from(on))
     }
     fn check_this_box(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
         let f = read(c, name)?;
-        let i = arg(args, 0).to_number(c)? as usize;
+        let i = widget_arg(name, args, c)?;
         let on = args.get(1).is_none_or(JsValue::to_boolean);
         let export = f.options.get(i).map(|o| o.0.clone()).ok_or_else(|| error(format!("{} has no widget {i}", f.name)))?;
         write(c, name, |f| {
@@ -478,10 +480,30 @@ pub(crate) fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsR
     let prefix = format!("{name}.");
     // Its own object, as `getArray` and `name` answer for the parent.
     let kid = host(ctx)?.borrow().fields.iter().find(|f| f.name.starts_with(&prefix)).map(|f| (f.name.clone(), f.object_id, f.instance_id));
-    let Some((kid, id, token)) = kid else { return Ok(JsValue::null()) };
-    let object = field_object_new(ctx, &kid, id, token);
+    let Some((kid, id, token)) = kid else { return Ok(one_widget(ctx, &name)) };
+    let object = field_object_new(ctx, &kid, id, token, None);
     crate::field_props::as_group(&object, &name, ctx)?;
     Ok(object.into())
+}
+
+/// `getField("name.N")`: widget N (0-based) of the field `name`, or null when there is none.
+fn one_widget(ctx: &mut Context, name: &str) -> JsValue {
+    let Some((field, n)) = name.rsplit_once('.') else { return JsValue::null() };
+    let Some(n) = Some(n).filter(|n| n.bytes().all(|b| b.is_ascii_digit())).and_then(|n| n.parse::<u32>().ok()) else { return JsValue::null() };
+    let found =
+        host(ctx).ok().and_then(|h| h.borrow().fields.iter().find(|f| f.name == field).map(|f| (f.object_id, f.instance_id, f.widgets.len())));
+    match found {
+        Some((id, token, widgets)) if (n as usize) < widgets => field_object_new(ctx, field, id, token, Some(n)).into(),
+        // A field with one widget is that widget.
+        Some((_, _, 0)) if n == 0 => field_object(ctx, field).into(),
+        _ => JsValue::null(),
+    }
+}
+
+/// The widget a method's `nWidget` argument names; left out, the one the object stands for.
+pub(crate) fn widget_arg(name: &FieldKey, args: &[JsValue], c: &mut Context) -> JsResult<usize> {
+    let i = arg(args, 0);
+    Ok(if i.is_undefined() { name.3.unwrap_or(0) as usize } else { i.to_number(c)? as usize })
 }
 
 pub(crate) fn get_nth_field_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

@@ -87,6 +87,9 @@ pub struct FieldState {
     pub text_font: String,
     /// The 0-based page of each widget, -1 for one on no page.
     pub pages: Vec<i64>,
+    /// Each widget's own state when the field has several, in the order `getField("name.N")`
+    /// counts them; empty for a field with one. The fields above then hold the first's.
+    pub widgets: Vec<WidgetState>,
     /// JavaScript actions a script installed with `setAction` during this run, by trigger
     /// (`MouseUp`, `MouseDown`, `MouseEnter`, `MouseExit`, `OnFocus`, `OnBlur`, `Keystroke`,
     /// `Validate`, `Calculate`, `Format`), the last one for each trigger. Empty in a snapshot:
@@ -133,13 +136,71 @@ impl FieldState {
             highlight: "invert".into(),
             text_font: "Helvetica".into(),
             pages: Vec::new(),
+            widgets: Vec::new(),
             actions: Vec::new(),
         }
+    }
+
+    /// The state of the widget shown: the first, unless [`Self::show_widget`] chose another.
+    pub fn widget(&self) -> WidgetState {
+        WidgetState {
+            display: self.display,
+            rect: self.rect,
+            page_rotation: self.page_rotation,
+            page_crop: self.page_crop,
+            rotation: self.rotation,
+            caption: self.caption.clone(),
+            fill_color: self.fill_color.clone(),
+            stroke_color: self.stroke_color.clone(),
+            line_width: self.line_width,
+            border_style: self.border_style.clone(),
+        }
+    }
+
+    /// Give the field's own properties the values of its widget `i`.
+    pub fn show_widget(&mut self, i: usize) {
+        let Some(w) = self.widgets.get(i).cloned() else { return };
+        self.display = w.display;
+        self.rect = w.rect;
+        self.page_rotation = w.page_rotation;
+        self.page_crop = w.page_crop;
+        self.rotation = w.rotation;
+        self.caption = w.caption;
+        self.fill_color = w.fill_color;
+        self.stroke_color = w.stroke_color;
+        self.line_width = w.line_width;
+        self.border_style = w.border_style;
+    }
+
+    /// Run `change` on widget `i`, leaving the first widget shown.
+    pub(crate) fn change_widget(&mut self, i: usize, change: impl FnOnce(&mut FieldState)) {
+        self.show_widget(i);
+        change(self);
+        let now = self.widget();
+        if let Some(w) = self.widgets.get_mut(i) {
+            *w = now;
+        }
+        self.show_widget(0);
     }
 
     pub(crate) fn single(&self) -> String {
         self.value.first().cloned().unwrap_or_default()
     }
+}
+
+/// What a widget of a field with several has of its own; [`FieldState`] says what each is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WidgetState {
+    pub display: i32,
+    pub rect: Option<[f64; 4]>,
+    pub page_rotation: i64,
+    pub page_crop: [f64; 4],
+    pub rotation: i64,
+    pub caption: Option<String>,
+    pub fill_color: Option<std::sync::Arc<[String]>>,
+    pub stroke_color: Option<std::sync::Arc<[String]>>,
+    pub line_width: f64,
+    pub border_style: String,
 }
 
 /// The event a script runs for.
@@ -155,7 +216,14 @@ pub struct Event {
     pub target_id: Option<u64>,
     pub value: String,
     pub change: String,
+    /// `event.changeEx`: a picked choice item's export value; `None` is the same as `change`.
+    pub change_ex: Option<String>,
     pub will_commit: bool,
+    /// `event.selStart` and `event.selEnd`: the part of `value` a keystroke replaces, in UTF-16
+    /// units, as JavaScript counts text.
+    pub selection: (usize, usize),
+    /// `event.fieldFull`: the text typed or pasted passed the field's limit and was cut.
+    pub field_full: bool,
 }
 
 impl Event {
@@ -168,7 +236,10 @@ impl Event {
             target_id: None,
             value: value.into(),
             change: String::new(),
+            change_ex: None,
             will_commit: true,
+            selection: (0, 0),
+            field_full: false,
         }
     }
 
@@ -181,7 +252,10 @@ impl Event {
             target_id: None,
             value: String::new(),
             change: String::new(),
+            change_ex: None,
             will_commit: false,
+            selection: (0, 0),
+            field_full: false,
         }
     }
 }
@@ -476,6 +550,8 @@ pub struct Outcome {
     /// Whether the script assigned `event.value`, even the value it already had.
     pub value_set: bool,
     pub change: String,
+    /// `event.selStart` and `event.selEnd` after the script.
+    pub selection: (usize, usize),
     /// Fields whose value or properties the script changed, as they are now.
     pub changed: Vec<FieldState>,
     /// Fields given a value by a Calculate script or a `field.value` assignment; their Format

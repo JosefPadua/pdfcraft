@@ -2867,3 +2867,78 @@ fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
     assert!(card_count(&h) <= 1, "no second notice: {:?}", notice(&h));
     assert_eq!(focused(&h), Some(("due".into(), 0)), "the draft is still open");
 }
+
+/// A field's Keystroke script sees every change as it is typed: it refuses letters, writes the
+/// rest in capitals, and counts the text in another field, before the value is committed.
+#[test]
+fn a_keystroke_script_filters_text_as_it_is_typed() {
+    let mut h = text_fields_harness();
+    let id = h.state().views[0].id;
+    let script = "if (!event.willCommit) { \
+        if (/[0-9]/.test(event.change)) event.rc = false; \
+        else { event.change = event.change.toUpperCase(); getField('last').value = 'n' + AFMergeChange(event).length; } }";
+    h.state_mut()
+        .session
+        .apply(id, pdfcraft_engine::Edit::SetFieldScript { name: "first".into(), event: "keystroke".into(), script: Some(script.into()) })
+        .unwrap();
+    h.run_steps(3);
+    let draft = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.clone());
+    click_field(&mut h, "first", 0);
+    // Several keys in one frame are changes of their own.
+    for key in ["a", "1", "b"] {
+        h.event(egui::Event::Text(key.into()));
+    }
+    h.run_steps(2);
+    assert_eq!(draft(&h).as_deref(), Some("AB"));
+    assert_eq!(value(&h, "last"), ["n2"]);
+    assert!(value(&h, "first").is_empty(), "nothing is committed yet");
+    h.event(egui::Event::Paste("c2".into()));
+    h.run_steps(2);
+    assert_eq!(draft(&h).as_deref(), Some("AB"), "a paste with a digit is refused whole");
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    assert_eq!(draft(&h).as_deref(), Some("A"));
+    assert_eq!(value(&h, "last"), ["n1"], "deleting is a change too");
+
+    // With JavaScript off the text goes in as typed.
+    h.state_mut().session.set_javascript(false);
+    h.run_steps(2);
+    h.event(egui::Event::Text("7z".into()));
+    h.run_steps(2);
+    assert_eq!(draft(&h).as_deref(), Some("A7z"));
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(value(&h, "first"), ["A7z"]);
+}
+
+/// A letter typed with a dead key (ˇ, then c) reaches the Keystroke script once, as the finished
+/// letter, over the text without the mark; refused, neither the letter nor the mark stays.
+#[test]
+fn a_keystroke_script_sees_a_dead_key_letter_once_it_is_finished() {
+    for refuse in [false, true] {
+        let mut h = text_fields_harness();
+        let id = h.state().views[0].id;
+        let script = format!(
+            "if (!event.willCommit) {{ var l = getField('last'); l.value = l.value + '[' + event.value + '+' + event.change + ']'; \
+             if (event.change == '\\u010d') event.rc = {}; }}",
+            !refuse
+        );
+        h.state_mut()
+            .session
+            .apply(id, pdfcraft_engine::Edit::SetFieldScript { name: "first".into(), event: "keystroke".into(), script: Some(script) })
+            .unwrap();
+        h.run_steps(3);
+        click_field(&mut h, "first", 0);
+        h.event(egui::Event::Text("a".into()));
+        h.run_steps(2);
+        h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "ˇ".into(), active_range_chars: None }));
+        h.run_steps(2);
+        h.event(egui::Event::Ime(egui::ImeEvent::Commit("č".into())));
+        h.run_steps(2);
+        h.event(egui::Event::Text("b".into()));
+        h.run_steps(2);
+        let text = h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.clone());
+        let (draft, log) = if refuse { ("ab", "[+a][a+č][a+b]") } else { ("ačb", "[+a][a+č][ač+b]") };
+        assert_eq!((text.as_deref(), value(&h, "last")), (Some(draft), vec![log.to_string()]));
+    }
+}

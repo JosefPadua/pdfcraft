@@ -107,6 +107,11 @@ pub struct FormView {
     /// trigger): `PdfCraftApp::run_field_triggers` runs them after the frame's edit, so a check
     /// box's Mouse Up sees the value its click just stored (#247).
     pub(crate) triggers: Vec<(WidgetRef, pdfcraft_engine::FieldTrigger)>,
+    /// What Keystroke scripts did as text was typed, besides taking or refusing it, waiting for
+    /// `PdfCraftApp::apply_typing`.
+    pub(crate) typing: Vec<pdfcraft_engine::typing::TypingEffects>,
+    /// JavaScript is off (Preferences): typing runs no script.
+    pub(crate) scripts_off: bool,
 }
 
 impl FormView {
@@ -443,7 +448,7 @@ pub(crate) fn field_parts(
     let part = |fi: usize, wi: usize| -> Option<PagePart> {
         let f = form.get(fi)?;
         let w = f.widgets.get(wi)?;
-        if w.page != Some(page) || !doc.shown_by_scripts(&f.name).unwrap_or(!w.hidden) {
+        if w.page != Some(page) || !doc.shown_by_scripts(&f.name, wi).unwrap_or(!w.hidden) {
             return None;
         }
         let r = widget_rect(&xf, info, page, w.rect);

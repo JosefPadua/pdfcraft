@@ -82,6 +82,18 @@ fn clip_error(error: &str) -> String {
 /// take longer.
 const TIMER_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 
+/// How a push button's script went, which says whether the rest of its action chain runs (#8104).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptRun {
+    /// It ran and finished without an error.
+    Done,
+    /// It started on a worker and finishes in a later frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    Started,
+    /// It didn't start, or it failed; the user has been told.
+    Failed,
+}
+
 /// The script notice on screen, so its end is known for the app's own: one message is shown at a time, each
 /// when the one before it has gone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,7 +153,7 @@ impl PdfCraftApp {
 
     /// [`Self::handle_js`], for output the user did not just cause: an interval timer's frame or a page's open
     /// action runs on its own, so a failure there stays a console line instead of a notice every period.
-    fn handle_js_unprompted(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
+    pub(crate) fn handle_js_unprompted(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
         self.handle_js_as(ctx, id, out, false);
     }
 
@@ -517,18 +529,19 @@ impl PdfCraftApp {
         self.run_button_script_target(ctx, id, field, None, script);
     }
     /// Run the action of the exact clicked button, preserving legacy name-only entry points.
-    pub fn run_button_script_target(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) {
+    pub fn run_button_script_target(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) -> ScriptRun {
         // A script reads the fields: include what's still being typed in one (#166).
         if !self.commit_form_typing(ctx) {
-            return;
+            return ScriptRun::Failed;
         }
         // On a worker, so its questions can be asked: an XFA button's click too (#4291).
         #[cfg(not(target_arch = "wasm32"))]
-        self.start_ui_script(id, script, Some(field), identity);
+        return if self.start_ui_script(id, script, Some(field), identity) { ScriptRun::Started } else { ScriptRun::Failed };
         // The web build has no worker: the script runs here, and nobody can be asked.
         #[cfg(target_arch = "wasm32")]
         match self.session.run_javascript_target(id, script, Some(field), identity) {
             Ok(o) => {
+                let failed = o.error.is_some();
                 if let Some(i) = self.views.iter().position(|v| v.id == id)
                     && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                 {
@@ -543,8 +556,12 @@ impl PdfCraftApp {
                 };
                 self.append_set_off_output(id, &mut out);
                 self.handle_js(ctx, id, out);
+                if failed { ScriptRun::Failed } else { ScriptRun::Done }
             }
-            Err(e) => self.notify_fmt("{field}: {e}", &[("field", field), ("e", &e.to_string())]),
+            Err(e) => {
+                self.notify_fmt("{field}: {e}", &[("field", field), ("e", &e.to_string())]);
+                ScriptRun::Failed
+            }
         }
     }
 

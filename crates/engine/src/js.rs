@@ -390,21 +390,9 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.caption = f.widgets.first().and_then(|w| w.caption.clone());
     s.caption_mixed = f.widgets.iter().any(|w| w.caption != s.caption);
     s.line_width = look.width;
-    s.border_style = match look.style {
-        pdfcraft_forms::BorderStyle::Solid => "solid",
-        pdfcraft_forms::BorderStyle::Dashed => "dashed",
-        pdfcraft_forms::BorderStyle::Beveled => "beveled",
-        pdfcraft_forms::BorderStyle::Inset => "inset",
-        pdfcraft_forms::BorderStyle::Underline => "underline",
-    }
-    .into();
-    s.stroke_color = Some(
-        look.border
-            .map_or_else(|| std::sync::Arc::from(["T".into()]), |rgb| std::iter::once("RGB".into()).chain(rgb.map(|v| v.to_string())).collect()),
-    );
-    s.fill_color = Some(
-        look.fill.map_or_else(|| std::sync::Arc::from(["T".into()]), |rgb| std::iter::once("RGB".into()).chain(rgb.map(|v| v.to_string())).collect()),
-    );
+    s.border_style = border_style_name(look.style).into();
+    s.stroke_color = Some(js_colour(look.border));
+    s.fill_color = Some(js_colour(look.fill));
     s.user_name = doc
         .get(f.obj)
         .as_dict()
@@ -439,7 +427,96 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
             .map(field_object_id);
         icon != s.icon
     });
+    s.widgets = widget_states(doc, f, geometry);
     s
+}
+
+/// The state of each widget of a field with several, as [`field_state`] gives the first's.
+fn widget_states(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> Vec<pdfcraft_js::WidgetState> {
+    if f.widgets.len() < 2 {
+        return Vec::new();
+    }
+    let alone = |w: &pdfcraft_forms::Widget| {
+        // `/Kids` are left out: only the widget's own look is read.
+        let one = Field { widgets: vec![w.clone()], ..f.clone() };
+        let look = pdfcraft_forms::look(doc, &one);
+        let page = w.page.unwrap_or(0);
+        let page_rotation = geometry.page_rotations.get(page).copied().unwrap_or(0);
+        let page_crop = geometry.page_boxes.get(page).map_or([0.0; 4], |boxes| boxes[1]);
+        pdfcraft_js::WidgetState {
+            display: display(doc, &one),
+            rect: Some(pdfcraft_js::rotate_rect(w.rect, page_crop, page_rotation)),
+            page_rotation,
+            page_crop,
+            rotation: w.rotation,
+            caption: w.caption.clone(),
+            fill_color: Some(js_colour(look.fill)),
+            stroke_color: Some(js_colour(look.border)),
+            line_width: look.width,
+            border_style: border_style_name(look.style).into(),
+        }
+    };
+    f.widgets.iter().map(alone).collect()
+}
+
+/// A colour as an Acrobat colour array, `["T"]` for none.
+fn js_colour(rgb: Option<[f64; 3]>) -> std::sync::Arc<[String]> {
+    rgb.map_or_else(|| std::sync::Arc::from(["T".into()]), |rgb| std::iter::once("RGB".into()).chain(rgb.map(|v| v.to_string())).collect())
+}
+
+fn border_style_name(style: pdfcraft_forms::BorderStyle) -> &'static str {
+    match style {
+        pdfcraft_forms::BorderStyle::Solid => "solid",
+        pdfcraft_forms::BorderStyle::Dashed => "dashed",
+        pdfcraft_forms::BorderStyle::Beveled => "beveled",
+        pdfcraft_forms::BorderStyle::Inset => "inset",
+        pdfcraft_forms::BorderStyle::Underline => "underline",
+    }
+}
+
+/// Put into `c` what a script changed in the widgets of a field with several, from `b` to `a`:
+/// a property all of them now share is the field's change, any other each widget's own.
+fn widget_changes(a: &[pdfcraft_js::WidgetState], b: &[pdfcraft_js::WidgetState], c: &mut FieldChange) {
+    use pdfcraft_js::WidgetState;
+    /// The value every widget got, or the widgets that changed with what each got.
+    fn split<T: PartialEq>(a: &[WidgetState], b: &[WidgetState], of: impl Fn(&WidgetState) -> T) -> (Option<T>, Vec<(usize, T)>) {
+        let changed: Vec<(usize, T)> = a.iter().zip(b).enumerate().filter(|(_, (a, b))| of(a) != of(b)).map(|(i, (a, _))| (i, of(a))).collect();
+        let Some(first) = a.first().map(&of) else { return (None, changed) };
+        if !changed.is_empty() && a.iter().all(|w| of(w) == first) { (Some(first), Vec::new()) } else { (None, changed) }
+    }
+    let mut own: std::collections::BTreeMap<usize, pdfcraft_forms::WidgetChange> = std::collections::BTreeMap::new();
+    let mut at = |index: usize, set: &mut dyn FnMut(&mut pdfcraft_forms::WidgetChange)| {
+        set(own.entry(index).or_insert_with(|| pdfcraft_forms::WidgetChange { index, ..Default::default() }));
+    };
+    let colour = |v: &Option<std::sync::Arc<[String]>>| v.as_deref().map(<[_]>::to_vec);
+    let (all, some) = split(a, b, |w| w.display);
+    c.display = all;
+    some.into_iter().for_each(|(i, v)| at(i, &mut |w| w.display = Some(v)));
+    let (all, some) = split(a, b, |w| w.rotation);
+    c.rotation = all;
+    some.into_iter().for_each(|(i, v)| at(i, &mut |w| w.rotation = Some(v)));
+    let (all, some) = split(a, b, |w| w.caption.clone());
+    c.caption = all.flatten();
+    some.into_iter().for_each(|(i, v)| at(i, &mut |w| w.caption.clone_from(&v)));
+    let (all, some) = split(a, b, |w| colour(&w.fill_color));
+    c.fill_color = all.flatten();
+    some.into_iter().for_each(|(i, v)| at(i, &mut |w| w.fill_color.clone_from(&v)));
+    let (all, some) = split(a, b, |w| colour(&w.stroke_color));
+    c.stroke_color = all.flatten();
+    some.into_iter().for_each(|(i, v)| at(i, &mut |w| w.stroke_color.clone_from(&v)));
+    let (all, some) = split(a, b, |w| w.line_width);
+    c.line_width = all;
+    some.into_iter().for_each(|(i, v)| at(i, &mut |w| w.line_width = Some(v)));
+    let (all, some) = split(a, b, |w| w.border_style.clone());
+    c.border_style = all;
+    some.into_iter().for_each(|(i, v)| at(i, &mut |w| w.border_style = Some(v.clone())));
+    // A field's rectangle is its first widget's: the others keep their own.
+    c.rect = None;
+    for (i, (a, b)) in a.iter().zip(b).enumerate().filter(|(_, (a, b))| a.rect != b.rect) {
+        let rect = a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation));
+        if i == 0 { c.rect = rect } else { at(i, &mut |w| w.rect = rect) }
+    }
+    c.widgets = own.into_values().collect();
 }
 
 /// The changes a script made, against the fields as they were.
@@ -465,7 +542,7 @@ fn changes(
         .iter()
         .filter_map(|a| {
             let b = if let Some(id) = a.object_id { by_id.get(&id)? } else { by_name.get(a.name.as_str())? };
-            let c = FieldChange {
+            let mut c = FieldChange {
                 name: a.name.clone(),
                 object: a
                     .object_id
@@ -496,7 +573,11 @@ fn changes(
                 mark_style: (a.mark_style != b.mark_style).then(|| a.mark_style.clone()),
                 highlight: (a.highlight != b.highlight).then(|| a.highlight.clone()),
                 text_font: (a.text_font != b.text_font).then(|| a.text_font.clone()),
+                widgets: Vec::new(),
             };
+            if !a.widgets.is_empty() && a.widgets.len() == b.widgets.len() {
+                widget_changes(&a.widgets, &b.widgets, &mut c);
+            }
             (c.value.is_some()
                 || c.read_only.is_some()
                 || c.required.is_some()
@@ -514,10 +595,43 @@ fn changes(
                 || c.options.is_some()
                 || c.has_props()
                 || c.highlight.is_some()
+                || !c.widgets.is_empty()
                 || !c.actions.is_empty())
             .then_some(c)
         })
         .collect()
+}
+
+/// A document's fields, their snapshot, and what a script run over it did.
+pub(crate) type RealmRun = (Vec<Field>, std::sync::Arc<Vec<pdfcraft_js::FieldState>>, Outcome);
+
+/// Run `script` for `event` in `doc`'s retained realm, over its fields as the view shows them:
+/// the fields, their snapshot, and what the script did, none of it applied yet.
+pub(crate) fn run_in_realm(
+    doc: &crate::Document,
+    cos: &pdfcraft_cos::Document,
+    highlight: bool,
+    script: &str,
+    event: pdfcraft_js::Event,
+    answers: &[Option<String>],
+) -> Result<RealmRun, EditError> {
+    let mut runner = JsRunner::for_document(cos, doc, highlight);
+    runner.doc.zoom = doc.js_zoom;
+    runner.doc.page = doc.js_page;
+    runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+    let fields = pdfcraft_forms::fields(cos);
+    let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
+    let job = pdfcraft_js::session::Job {
+        script: script.into(),
+        event,
+        doc: runner.doc,
+        fields: states.clone(),
+        doc_scripts: runner.doc_scripts,
+        calculations: calculation_scripts(cos, &fields),
+        timer: None,
+    };
+    let outcome = doc.js_runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?.run(job, answers);
+    Ok((fields, states, outcome))
 }
 
 /// Runs field scripts with the document's object model and keeps what they print or ask for.
@@ -799,7 +913,100 @@ impl Scripts for JsRunner {
     /// Run field `target`'s script for `event` over the form's fields, keeping what it showed and
     /// asked for; a refusal carries its last message.
     fn run(&mut self, event: FieldEvent, script: &str, target: &Field, value: &str, fields: &[Field], doc: &pdfcraft_cos::Document) -> ScriptResult {
-        let unchanged = || ScriptResult { rc: true, value: value.to_string(), value_set: false, changes: Vec::new(), message: None };
+        let ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
+        self.run_field_event(ev, script, target, fields, doc)
+    }
+
+    /// Run field `target`'s Keystroke script as its value changes (`event.willCommit` false), so
+    /// `event.change` is the item's text and `event.changeEx` its export value (#8688).
+    fn run_change(
+        &mut self,
+        script: &str,
+        target: &Field,
+        value: &str,
+        (change, change_ex): (&str, &str),
+        fields: &[Field],
+        doc: &pdfcraft_cos::Document,
+    ) -> ScriptResult {
+        let ev = pdfcraft_js::Event {
+            change: change.into(),
+            change_ex: Some(change_ex.into()),
+            will_commit: false,
+            ..pdfcraft_js::Event::field(FieldEvent::Keystroke.name(), &target.name, value)
+        };
+        self.run_field_event(ev, script, target, fields, doc)
+    }
+
+    /// Retry appearance formatting in isolation so the font fallback cannot replay persistent side effects.
+    fn rerun_with_english_dates(
+        &mut self,
+        event: FieldEvent,
+        script: &str,
+        target: &Field,
+        value: &str,
+        fields: &[Field],
+        doc: &pdfcraft_cos::Document,
+    ) -> Option<ScriptResult> {
+        if self.stopped() {
+            return None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.callback_time_left().is_zero() {
+            self.refused = Some("form script callbacks exceeded their shared execution budget".into());
+            return None;
+        }
+        let states = self.callback_fields(doc, fields);
+        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
+        ev.target_id = Some(field_object_id(target.obj));
+        let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields));
+        #[cfg(target_arch = "wasm32")]
+        let o = pdfcraft_js::with_english_printd(true, || {
+            pdfcraft_js::run_shared_calculations(script, &ev, &self.doc, states, &self.doc_scripts, calculations, Limits::default())
+        });
+        #[cfg(not(target_arch = "wasm32"))]
+        let o = {
+            let job = pdfcraft_js::session::Job {
+                script: script.into(),
+                event: ev,
+                doc: self.doc.clone(),
+                fields: states,
+                doc_scripts: self.doc_scripts.clone(),
+                calculations: calculations.clone(),
+                timer: None,
+            };
+            let remaining = self.callback_time_left();
+            let outcome = if remaining.is_zero() {
+                Outcome { execution_refused: true, ..Default::default() }
+            } else if let Ok(mut runtime) = self.runtime.lock() {
+                runtime.run_english_retry(job, remaining)
+            } else {
+                Outcome { execution_refused: true, error: Some("document script runtime is unavailable".into()), ..Default::default() }
+            };
+            if outcome.execution_refused {
+                self.refused = Some(outcome.error.unwrap_or_else(|| "form script callbacks exceeded their shared execution budget".into()));
+                return None;
+            }
+            outcome
+        };
+        if o.error.is_some() || o.reset_limit_exceeded || o.calculation_limit_exceeded {
+            return None;
+        }
+        Some(ScriptResult { rc: o.rc, value: o.value.clone(), value_set: o.value_set, changes: Vec::new(), message: None })
+    }
+}
+
+impl JsRunner {
+    /// [`Scripts::run`] for an event already built: its value is `ev.value`.
+    fn run_field_event(
+        &mut self,
+        mut ev: pdfcraft_js::Event,
+        script: &str,
+        target: &Field,
+        fields: &[Field],
+        doc: &pdfcraft_cos::Document,
+    ) -> ScriptResult {
+        let value = ev.value.clone();
+        let unchanged = || ScriptResult { rc: true, value: value.clone(), value_set: false, changes: Vec::new(), message: None };
         if self.stopped() {
             return unchanged();
         }
@@ -809,7 +1016,6 @@ impl Scripts for JsRunner {
             return unchanged();
         }
         let states = self.callback_fields(doc, fields);
-        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
         ev.target_id = Some((u64::from(target.obj.num) << 16) | u64::from(target.obj.generation));
         let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields)).clone();
         let job = pdfcraft_js::session::Job {
@@ -871,63 +1077,6 @@ impl Scripts for JsRunner {
             changes,
             message: (!o.rc).then(|| o.alerts.last().map(|m| m.text.clone())).flatten(),
         }
-    }
-
-    /// Retry appearance formatting in isolation so the font fallback cannot replay persistent side effects.
-    fn rerun_with_english_dates(
-        &mut self,
-        event: FieldEvent,
-        script: &str,
-        target: &Field,
-        value: &str,
-        fields: &[Field],
-        doc: &pdfcraft_cos::Document,
-    ) -> Option<ScriptResult> {
-        if self.stopped() {
-            return None;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if self.callback_time_left().is_zero() {
-            self.refused = Some("form script callbacks exceeded their shared execution budget".into());
-            return None;
-        }
-        let states = self.callback_fields(doc, fields);
-        let mut ev = pdfcraft_js::Event::field(event.name(), &target.name, value);
-        ev.target_id = Some(field_object_id(target.obj));
-        let calculations = self.calculations.get_or_insert_with(|| calculation_scripts(doc, fields));
-        #[cfg(target_arch = "wasm32")]
-        let o = pdfcraft_js::with_english_printd(true, || {
-            pdfcraft_js::run_shared_calculations(script, &ev, &self.doc, states, &self.doc_scripts, calculations, Limits::default())
-        });
-        #[cfg(not(target_arch = "wasm32"))]
-        let o = {
-            let job = pdfcraft_js::session::Job {
-                script: script.into(),
-                event: ev,
-                doc: self.doc.clone(),
-                fields: states,
-                doc_scripts: self.doc_scripts.clone(),
-                calculations: calculations.clone(),
-                timer: None,
-            };
-            let remaining = self.callback_time_left();
-            let outcome = if remaining.is_zero() {
-                Outcome { execution_refused: true, ..Default::default() }
-            } else if let Ok(mut runtime) = self.runtime.lock() {
-                runtime.run_english_retry(job, remaining)
-            } else {
-                Outcome { execution_refused: true, error: Some("document script runtime is unavailable".into()), ..Default::default() }
-            };
-            if outcome.execution_refused {
-                self.refused = Some(outcome.error.unwrap_or_else(|| "form script callbacks exceeded their shared execution budget".into()));
-                return None;
-            }
-            outcome
-        };
-        if o.error.is_some() || o.reset_limit_exceeded || o.calculation_limit_exceeded {
-            return None;
-        }
-        Some(ScriptResult { rc: o.rc, value: o.value.clone(), value_set: o.value_set, changes: Vec::new(), message: None })
     }
 }
 
@@ -1354,30 +1503,11 @@ impl Session {
             let ((), out) = ran?;
             return Ok(xfa_click_outcome(out));
         }
-        let mut runner = JsRunner::for_document(&cos, doc, self.field_highlight);
-        runner.doc.zoom = doc.js_zoom;
-        runner.doc.page = doc.js_page;
-        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
-        let fields = pdfcraft_forms::fields(&cos);
-        let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
             Some(t) => pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") },
             None => pdfcraft_js::Event::doc(event_name.unwrap_or("Console")),
         };
-        let calculations = calculation_scripts(&cos, &fields);
-        let runtime = doc.js_runtime.clone();
-        let o = runtime.lock().map_err(|_| EditError::Invalid("document script runtime is unavailable".into()))?.run(
-            pdfcraft_js::session::Job {
-                script: script.into(),
-                event,
-                doc: runner.doc,
-                fields: states.clone(),
-                doc_scripts: runner.doc_scripts,
-                calculations,
-                timer: None,
-            },
-            answers,
-        );
+        let (fields, states, o) = run_in_realm(doc, &cos, self.field_highlight, script, event, answers)?;
         let discard = o.execution_refused && !o.realm_untouched;
         // Console input is the user's, not the document's: only filling a field in is allowed
         // without modify permission; any other change to a field (its flags, look, geometry,
@@ -1412,6 +1542,7 @@ impl Session {
                 mark_style,
                 highlight,
                 text_font,
+                widgets,
             } = c;
             read_only.is_some()
                 || required.is_some()
@@ -1436,6 +1567,7 @@ impl Session {
                 || mark_style.is_some()
                 || highlight.is_some()
                 || text_font.is_some()
+                || !widgets.is_empty()
         };
         let console = target.is_none() && event_name.is_none() && !opening;
         // Without fill-forms permission too, the edit's own check names that refusal.
@@ -1551,7 +1683,11 @@ impl Session {
             }
         }
         let changes = changes(&baseline, &o.changed, &o.formatted);
-        let written: Vec<String> = changes.iter().filter(|c| c.display.is_some() || c.icon.is_some()).map(|c| c.name.clone()).collect();
+        let written: Vec<String> = changes
+            .iter()
+            .filter(|c| c.display.is_some() || c.icon.is_some() || c.widgets.iter().any(|w| w.display.is_some()))
+            .map(|c| c.name.clone())
+            .collect();
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
         }

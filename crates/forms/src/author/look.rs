@@ -317,6 +317,23 @@ pub(super) fn redraw_widgets(doc: &mut Document, name: &str, only: Option<usize>
     redraw_widgets_target(doc, name, None, only)
 }
 
+/// [`patch_widget_look`] for widget `index` of `f` alone, and redraw it. What it shares with the
+/// others by reference (`/MK`, `/BS`) becomes its own first.
+pub(crate) fn patch_one_widget(doc: &mut Document, f: &Field, index: usize, patch: &LookPatch) -> Result<(), FormError> {
+    let Some(w) = f.widgets.get(index) else { return Ok(()) };
+    for key in [b"MK", b"BS"] {
+        let shared = doc.get(w.obj).as_dict().and_then(|d| d.get(key).filter(|v| v.as_ref().is_some()).cloned());
+        if let Some(own) = shared.and_then(|v| doc.resolve(&v).as_dict().cloned()) {
+            doc.update_dict(w.obj, |d| d.set(key.to_vec(), Object::Dict(own)))?;
+        }
+    }
+    if *patch != LookPatch::default() {
+        patch.validate()?;
+        patch_widget_look(doc, w, patch)?;
+    }
+    redraw_widgets_target(doc, &f.name, Some(f.obj), Some(index))
+}
+
 pub(crate) fn redraw_field_object(doc: &mut Document, name: &str, object: ObjRef) -> Result<(), FormError> {
     redraw_widgets_target(doc, name, Some(object), None)
 }

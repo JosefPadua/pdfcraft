@@ -234,7 +234,9 @@ pub(crate) fn colour(c: Option<&[String]>, ctx: &mut Context) -> JsValue {
 
 // ── field objects ───────────────────────────────────────────────────────────────────────────
 
-pub(crate) type FieldKey = (JsString, Option<u64>, u64);
+/// Which field a script's object stands for: its name, PDF object and instance, and the widget of
+/// it that `getField("name.N")` asked for.
+pub(crate) type FieldKey = (JsString, Option<u64>, u64, Option<u32>);
 
 /// PDF identities survive renames; name-only synthetic fields retain name lookup semantics.
 pub(crate) fn field_cache_key(name: &str, id: Option<u64>, token: u64) -> (String, Option<u64>, u64) {
@@ -253,11 +255,36 @@ fn field_index(ctx: &Context, name: &FieldKey) -> JsResult<usize> {
 
 pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {
     let i = field_index(ctx, name)?;
-    Ok(host(ctx)?.borrow().fields[i].clone())
+    let mut f = host(ctx)?.borrow().fields[i].clone();
+    // One widget's object reads that widget's own look, place and page.
+    if let Some(w) = name.3 {
+        f.show_widget(w as usize);
+        f.pages = f.pages.get(w as usize).copied().into_iter().collect();
+    }
+    Ok(f)
 }
 
 pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<()> {
     write_index(ctx, name, change).map(|_| ())
+}
+
+/// [`write`] a property every widget has of its own: the object of one widget (`getField("name.N")`)
+/// changes that one, and the field's changes all of them.
+pub(crate) fn write_each(ctx: &Context, name: &FieldKey, change: impl Fn(&mut FieldState)) -> JsResult<()> {
+    if name.3.is_some() {
+        return write(ctx, name, change);
+    }
+    let i = field_index(ctx, name)?;
+    let mut h = host(ctx)?.borrow_mut();
+    let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
+    if field.widgets.is_empty() {
+        change(field);
+    }
+    for w in 0..field.widgets.len() {
+        field.change_widget(w, &change);
+    }
+    h.changed.insert(i);
+    Ok(())
 }
 
 /// [`write`] a new value, which the field shows through its Format script, as it shows a
@@ -272,7 +299,11 @@ fn write_index(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldSta
     let i = field_index(ctx, name)?;
     let mut h = host(ctx)?.borrow_mut();
     let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
-    change(field);
+    if field.widgets.is_empty() {
+        change(field);
+    } else {
+        field.change_widget(name.3.unwrap_or(0) as usize, change);
+    }
     h.changed.insert(i);
     Ok(i)
 }

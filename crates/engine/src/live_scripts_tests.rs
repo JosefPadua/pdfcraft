@@ -315,11 +315,11 @@ fn field_calculations_read_the_documents_layers() {
 fn the_view_says_which_fields_the_scripts_show() {
     let mut s = Session::new();
     let id = s.open("animation.pdf", None, Arc::new(animation_pdf()), None).unwrap();
-    assert_eq!(s.get(id).unwrap().shown_by_scripts("f1"), None);
+    assert_eq!(s.get(id).unwrap().shown_by_scripts("f1", 0), None);
     s.show_page(id, 0, 0.0);
     s.run_timers(id, 100.0);
     let doc = s.get(id).unwrap();
-    assert_eq!((doc.shown_by_scripts("f0"), doc.shown_by_scripts("f1"), doc.shown_by_scripts("anim")), (Some(false), Some(true), None));
+    assert_eq!((doc.shown_by_scripts("f0", 0), doc.shown_by_scripts("f1", 0), doc.shown_by_scripts("anim", 0)), (Some(false), Some(true), None));
 }
 
 /// With a cap of none, timers due only move the clock on; they run at the next call.

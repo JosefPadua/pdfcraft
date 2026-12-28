@@ -18,6 +18,7 @@ use craft::text::ui::editor::{
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use egui::text::{CCursor, CharIndex, LayoutJob};
 use egui::{Align, Color32, CornerRadius, FontId, Pos2, Rect, pos2, vec2};
+use pdfcraft_engine::typing::{Typing, TypingEffects};
 use pdfcraft_engine::{Document, FormField, FormFieldKind, FormWidget, field_flags, form_appearance};
 use pdfcraft_render::DocInfo;
 
@@ -212,6 +213,64 @@ struct FieldHost<'a> {
     /// The caret as the editor last had it, which the layout keeps in view.
     caret: usize,
     laid: Option<FieldLayout>,
+    doc: &'a Document,
+    /// Whether scripts see the fields highlighted (`app.runtimeHighlight`).
+    highlight: bool,
+    /// Where what the field's Keystroke script did goes; `None` with JavaScript off.
+    typing: Option<&'a mut Vec<TypingEffects>>,
+}
+
+/// The char positions `range` of `s` as bytes.
+fn bytes(s: &str, range: &Range<usize>) -> Range<usize> {
+    let at = |at: usize| s.char_indices().nth(at).map_or(s.len(), |(b, _)| b);
+    at(range.start)..at(range.end)
+}
+
+/// What a Keystroke script left of a change: the change to make, or the answer to give for one
+/// it refused.
+enum Scripted {
+    Change(Range<usize>, String),
+    Refused(Option<TextReplacement>),
+}
+
+impl FieldHost<'_> {
+    /// Show the change to the field's Keystroke script, if it has one. What an input method is
+    /// still composing is no change yet: the script sees the text once it is committed.
+    fn run_keystroke(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Scripted {
+        let whole = |range| Scripted::Change(range, text.to_owned());
+        if kind == EditKind::Composing || self.field.actions.scripts.keystroke.is_none() {
+            return whole(range);
+        }
+        let Some(effects) = self.typing.as_deref_mut() else { return whole(range) };
+        // The composed text a commit replaces was never the field's: the script sees the text without it.
+        let composed = kind == EditKind::Committed && !range.is_empty();
+        let mut value = self.text.clone();
+        let mut at = range.clone();
+        if composed {
+            value.replace_range(bytes(&value, &range), "");
+            at = range.start..range.start;
+        }
+        let used = value.chars().count().saturating_sub(at.len());
+        let change: String = text.chars().take(self.field.max_len.map_or(usize::MAX, |max| max.saturating_sub(used))).collect();
+        if change.is_empty() && at.is_empty() && text.is_empty() {
+            return whole(range);
+        }
+        let typing = Typing { value: &value, range: at.clone(), change: &change, full: text };
+        let Some(typed) = self.doc.typing(self.field, &typing, self.highlight) else { return whole(range) };
+        effects.push(typed.effects);
+        if typed.accepted && typed.range == at {
+            // Untouched, the whole text goes on, for the edit to say it was cut.
+            return if typed.change == change { whole(range) } else { Scripted::Change(range, typed.change) };
+        }
+        if composed {
+            *self.text = value;
+            self.laid = None;
+        }
+        if typed.accepted {
+            return Scripted::Change(typed.range, typed.change);
+        }
+        Scripted::Refused(composed.then(|| TextReplacement::new(at.clone(), TextSelection::caret_at(at.start))))
+    }
 }
 
 impl FieldHost<'_> {
@@ -232,18 +291,21 @@ impl TextEditorHost for FieldHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<TextReplacement> {
-        let len = self.text.chars().count();
-        if range.start > range.end || range.end > len {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
+        if range.start > range.end || range.end > self.text.chars().count() {
             return None;
         }
-        let byte = |s: &str, at: usize| s.char_indices().nth(at).map_or(s.len(), |(b, _)| b);
+        let (range, text) = match self.run_keystroke(range, text, kind) {
+            Scripted::Change(range, text) => (range, text),
+            Scripted::Refused(answer) => return answer,
+        };
+        let len = self.text.chars().count();
         // The framework drops a refused replace whole, so a paste keeps the part that fits here.
         let room = self.field.max_len.map_or(usize::MAX, |max| max.saturating_sub(len - range.len()));
         let insert: String = text.chars().take(room).collect();
         let before = self.text.clone();
         let mut after = before.clone();
-        after.replace_range(byte(&before, range.start)..byte(&before, range.end), &insert);
+        after.replace_range(bytes(&before, &range), &insert);
         if after != before
             && let Some(room) = &self.room
         {
@@ -399,7 +461,20 @@ pub(crate) fn show(
         let room = (f.kind == FormFieldKind::Text && f.has(field_flags::DO_NOT_SCROLL)).then(|| doc.field_text_box(&focus.name, widget)).flatten();
         let focus = session.forms.focus.as_mut()?;
         let Focus { text, selection, .. } = focus;
-        let mut host = FieldHost { ctx: ui.ctx().clone(), view: body.view, field: f, widget: w, geo, room, text, caret: selection.caret, laid: None };
+        let mut host = FieldHost {
+            ctx: ui.ctx().clone(),
+            view: body.view,
+            field: f,
+            widget: w,
+            geo,
+            room,
+            text,
+            caret: selection.caret,
+            laid: None,
+            doc,
+            highlight: session.highlight_fields,
+            typing: (!session.forms.scripts_off).then_some(&mut session.forms.typing),
+        };
         // PLAN: paints through an egui `Painter` with black text, as pdf-forms-w7's `paint_page` does; both move to the `Draw` tokens and the field's `/DA` colour together.
         let painter = ui.painter_at(rect.intersect(body.rect));
         painter.rect_filled(rect, CornerRadius::ZERO, FIELD_FILL);

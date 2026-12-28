@@ -333,6 +333,8 @@ pub(crate) fn run_in_context(
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
         let c = ev.get(js_string!("change"), ctx)?;
         out.change = text(&c, ctx)?;
+        let place = |v: f64| if v >= 0.0 { v as usize } else { 0 };
+        out.selection = (place(ev.get(js_string!("selStart"), ctx)?.to_number(ctx)?), place(ev.get(js_string!("selEnd"), ctx)?.to_number(ctx)?));
         Ok(())
     })();
     if let Err(e) = result {

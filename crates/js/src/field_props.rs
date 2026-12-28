@@ -1,7 +1,7 @@
 //! Field properties beyond value and colours: the option flags of `/Ff`, alignment, rotation,
 //! mark style, highlight, font, limit, default value, and the pages a field is on.
 
-use super::host::{FieldKey, arg, charge, error, function, host, read, s, strings, text, text_bytes, value_for, write};
+use super::host::{FieldKey, arg, charge, error, function, host, read, s, strings, text, text_bytes, value_for, write, write_each};
 use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, FieldState, FieldType};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
 use boa_engine::property::PropertyDescriptor;
@@ -116,7 +116,7 @@ fn rotation_get(_: &JsValue, _: &[JsValue], (key, _): &Capture, c: &mut Context)
 fn rotation_set(_: &JsValue, args: &[JsValue], (key, _): &Capture, c: &mut Context) -> JsResult<JsValue> {
     let n = arg(args, 0).to_number(c)?;
     let turned = [0i64, 90, 180, 270].into_iter().find(|r| *r as f64 == n).ok_or_else(|| error("rotation must be 0, 90, 180 or 270"))?;
-    write(c, key, |f| f.rotation = turned)?;
+    write_each(c, key, |f| f.rotation = turned)?;
     Ok(JsValue::undefined())
 }
 
@@ -167,7 +167,7 @@ fn print_get(_: &JsValue, _: &[JsValue], (key, _): &Capture, c: &mut Context) ->
 /// `print = false` keeps the field off paper and its place on screen as it is.
 fn print_set(_: &JsValue, args: &[JsValue], (key, _): &Capture, c: &mut Context) -> JsResult<JsValue> {
     let on = arg(args, 0).to_boolean();
-    write(c, key, |f| {
+    write_each(c, key, |f| {
         f.display = match (on, f.display) {
             (true, DISPLAY_NO_PRINT) => DISPLAY_VISIBLE,
             (true, DISPLAY_HIDDEN) => DISPLAY_NO_VIEW,
@@ -219,13 +219,30 @@ fn indices_set(_: &JsValue, args: &[JsValue], (key, _): &Capture, c: &mut Contex
     Ok(JsValue::undefined())
 }
 
-/// `defaultIsChecked(nWidget)`: whether that widget is the one the field's default turns on.
+/// The export value of the widget `args` name in the check box or radio button `key`.
+fn mark_of(key: &FieldKey, args: &[JsValue], what: &str, c: &mut Context) -> JsResult<(FieldState, String)> {
+    let i = super::document::widget_arg(key, args, c)?;
+    let f = of_kind(c, key, MARKED, what)?;
+    let export = f.options.get(i).map(|o| o.0.clone()).ok_or_else(|| error(format!("{} has no widget {i}", f.name)))?;
+    Ok((f, export))
+}
+/// `isDefaultChecked(nWidget)`: whether that widget is the one the field's default turns on.
+fn is_default_checked(_: &JsValue, args: &[JsValue], (key, _): &Capture, c: &mut Context) -> JsResult<JsValue> {
+    let (f, export) = mark_of(key, args, "isDefaultChecked", c)?;
+    Ok(JsValue::from(f.default.first() == Some(&export)))
+}
+/// `defaultIsChecked(nWidget, bIsDefaultChecked = true)`: make a reset turn that widget on, or
+/// leave it off.
 fn default_is_checked(_: &JsValue, args: &[JsValue], (key, _): &Capture, c: &mut Context) -> JsResult<JsValue> {
-    let i = arg(args, 0);
-    let i = if i.is_undefined() { 0.0 } else { i.to_number(c)? };
-    let f = read(c, key)?;
-    let option = (i >= 0.0).then(|| f.options.get(i as usize)).flatten();
-    Ok(JsValue::from(MARKED.contains(&f.kind) && option.is_some_and(|o| f.default.first() == Some(&o.0))))
+    let on = args.get(1).is_none_or(|v| v.is_undefined() || v.to_boolean());
+    let (f, export) = mark_of(key, args, "defaultIsChecked", c)?;
+    if on != (f.default.first() == Some(&export)) {
+        write(c, key, |f| {
+            f.default = if on { vec![export] } else { Vec::new() };
+            f.default_known = true;
+        })?;
+    }
+    Ok(JsValue::from(true))
 }
 
 /// `getArray()`: the fields under a parent name, or the field itself.
@@ -263,7 +280,7 @@ pub(crate) fn install(field: &JsObject, key: &FieldKey, ctx: &mut Context) -> Js
         }
         field.define_property_or_throw(JsString::from(name), property.build(), ctx)?;
     }
-    for (name, call) in [("defaultIsChecked", default_is_checked as Accessor), ("getArray", get_array)] {
+    for (name, call) in [("defaultIsChecked", default_is_checked as Accessor), ("isDefaultChecked", is_default_checked), ("getArray", get_array)] {
         define_method(field, name, method(ctx, key, 0, call), ctx)?;
     }
     Ok(())
@@ -283,7 +300,7 @@ fn define_method(object: &JsObject, name: &str, f: boa_engine::object::builtins:
 
 /// Make `field`, which stands in for the parent name `group`, list that parent's fields.
 pub(crate) fn as_group(field: &JsObject, group: &str, ctx: &mut Context) -> JsResult<()> {
-    let key: FieldKey = (JsString::from(group), None, 0);
+    let key: FieldKey = (JsString::from(group), None, 0, None);
     let list = method(ctx, &key, 1, get_array);
     define_method(field, "getArray", list, ctx)?;
     field.define_property_or_throw(

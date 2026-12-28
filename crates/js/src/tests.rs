@@ -4481,6 +4481,48 @@ fn field_option_properties_read_back_and_check_their_field() {
     }
 }
 
+/// `getField("name.N")` is widget N of the field: it reads and sets that widget's own look, and the
+/// field's object sets every widget's. The value is one for all of them.
+#[test]
+fn one_widget_of_a_field_is_reached_by_its_number() {
+    let mut copies = FieldState::new("copy", FieldType::Text, vec!["x".into()]);
+    copies.object_id = Some(7);
+    copies.pages = vec![0, 2];
+    copies.rect = Some([0.0, 20.0, 50.0, 0.0]);
+    copies.widgets = vec![copies.widget(), WidgetState { rect: Some([60.0, 20.0, 90.0, 0.0]), ..copies.widget() }];
+    let mut single = FieldState::new("single", FieldType::Text, Vec::new());
+    single.object_id = Some(8);
+    let run_on = |script: &str| run(script, &Event::doc("Console"), &DocInfo::default(), &[copies.clone(), single.clone()], &[], Limits::default());
+
+    let out = run_on(
+        "var a = getField('copy.0'), b = getField('copy.1'), f = getField('copy'); \
+         var before = [a.page, b.page, f.page, b.rect[0], f.rect[0]].join(); \
+         b.display = display.hidden; b.lineWidth = 3; f.borderStyle = 'inset'; b.value = 'y'; \
+         [before, a.hidden, b.hidden, f.hidden, a.lineWidth, b.lineWidth, a.borderStyle, b.borderStyle, a.value, f.name].join('|');",
+    );
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("0,2,0,2,60,0|false|true|false|1|3|inset|inset|y|copy"));
+    let f = &out.changed[0];
+    assert_eq!(f.widgets.iter().map(|w| (w.display, w.line_width)).collect::<Vec<_>>(), [(DISPLAY_VISIBLE, 1.0), (DISPLAY_HIDDEN, 3.0)]);
+    assert_eq!((f.display, f.line_width), (DISPLAY_VISIBLE, 1.0), "the field answers for its first widget");
+
+    let out = run_on(
+        "[getField('copy.2'), getField('copy.x'), getField('copy.'), getField('none.0'), getField('single.1'), getField('single.0').name].join('|');",
+    );
+    assert_eq!(out.result.as_deref(), Some("|||||single"), "{out:?}");
+}
+
+/// `defaultIsChecked` sets which widget a reset turns on; `isDefaultChecked` reads it.
+#[test]
+fn default_is_checked_sets_and_is_default_checked_reads() {
+    let out = go(
+        "var a = getField('agree'); var before = a.isDefaultChecked(0); a.defaultIsChecked(0); var on = a.isDefaultChecked(0); \
+         a.defaultIsChecked(0, false); [before, on, a.isDefaultChecked(0)].join('|');",
+        &Event::doc("Console"),
+    );
+    assert_eq!((out.error.as_deref(), out.result.as_deref()), (None, Some("false|true|false")), "{out:?}");
+}
+
 /// `getField` of a parent name lists its fields with `getArray`; a field lists itself.
 #[test]
 fn get_array_lists_the_fields_under_a_parent_name() {

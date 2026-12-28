@@ -634,6 +634,8 @@ impl PdfCraftApp {
 
     fn process_pending_edits_inner(&mut self, ctx: &egui::Context) -> bool {
         let Some(i) = self.active else { return true };
+        // What the keys did comes before the edit a later one queued (Tab's commit).
+        self.apply_typing(ctx, i);
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
@@ -1011,6 +1013,7 @@ impl PdfCraftApp {
     /// dropped and the field keeps its value (see [`Self::apply_queued_edit`]).
     pub(crate) fn commit_form_typing(&mut self, ctx: &egui::Context) -> bool {
         let Some((i, id)) = self.active_ids() else { return true };
+        self.apply_typing(ctx, i);
         let (applied, _, scroll_refused) = self.apply_queued_edit(ctx, i);
         if !applied || scroll_refused {
             return false;
@@ -1087,6 +1090,34 @@ impl PdfCraftApp {
                     }
                     let out = self.session.take_js_output(id);
                     self.handle_js(ctx, id, out);
+                }
+                Err(e) => self.notify_error(e),
+            }
+        }
+    }
+
+    /// Apply what Keystroke scripts did in tab `i` as text was typed, and tell its editor whether
+    /// scripts are on. The text being typed stays as it is.
+    fn apply_typing(&mut self, ctx: &egui::Context, i: usize) {
+        let off = !self.session.javascript();
+        let Some(view) = self.views.get_mut(i) else { return };
+        view.session.forms.scripts_off = off;
+        let id = view.id;
+        for effects in std::mem::take(&mut view.session.forms.typing) {
+            match self.session.apply_typing(id, effects) {
+                Ok(changed) => {
+                    if changed
+                        && let Some(info) = self.session.get(id).map(|d| d.info.clone())
+                        && let Some(view) = self.views.get_mut(i)
+                    {
+                        view.document_changed(ctx, &info);
+                    }
+                    // A script that fails on every key says so in the console, not in a notice each time: the
+                    // commit runs it again and does.
+                    let out = self.session.take_js_output(id);
+                    if !out.is_empty() {
+                        self.handle_js_unprompted(ctx, id, out);
+                    }
                 }
                 Err(e) => self.notify_error(e),
             }

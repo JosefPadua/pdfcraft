@@ -3999,6 +3999,168 @@ event.value = v;",
     assert_eq!(selected, Some(pdfcraft_cos::Object::Array(vec![pdfcraft_cos::Object::Int(1)])));
 }
 
+/// Picking a combo box item runs its Keystroke script before the commit too, with
+/// `event.willCommit` false, `event.change` the item's text, `event.changeEx` its export value and
+/// `event.value` the value before the pick, so a dependent drop-down refills from the export
+/// value; `rc = false` there refuses the pick (#8688).
+#[test]
+fn picking_a_combo_item_runs_its_keystroke_script_before_the_commit() {
+    let (mut s, id) = session_with(1);
+    let combo = |options: &[&str]| NewField::Combo { options: options.iter().map(|o| (*o).into()).collect(), editable: false };
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 250.0, 180.0, 272.0], kind: combo(&["x"]), name: Some("state".into()) }).unwrap();
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 210.0, 180.0, 232.0], kind: combo(&["Fresno"]), name: Some("city".into()) }).unwrap();
+    let kind = NewField::Text { multiline: false };
+    s.apply(id, Edit::AddField { page: 0, rect: [20.0, 170.0, 180.0, 192.0], kind, name: Some("seen".into()) }).unwrap();
+    s.run_javascript(id, "var f = getField('state'); f.setItems([['California', 'CA'], ['Oregon', 'OR'], ['Nowhere', 'XX']]); f.value = 'CA';", None)
+        .unwrap();
+    let keystroke = "if (!event.willCommit) {\n\
+        if (event.changeEx == 'XX') event.rc = false;\n\
+        getField('seen').value = [event.change, event.changeEx, event.value].join('|');\n\
+        getField('city').setItems(event.changeEx == 'OR' ? ['Portland', 'Salem'] : ['Fresno']);\n\
+    }";
+    s.apply(id, Edit::SetFieldScript { name: "state".into(), event: "keystroke".into(), script: Some(keystroke.into()) }).unwrap();
+
+    s.apply(id, Edit::SetFieldValue { name: "state".into(), value: FieldValue::Choice(vec!["Oregon".into()]) }).unwrap();
+    assert!(s.take_js_output(id).errors.is_empty(), "the script ran to the end");
+    let field = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).cloned().unwrap();
+    assert_eq!(field(&s, "seen").value, ["Oregon|OR|CA"], "the item's text, its export value, and the value before the pick");
+    let cities: Vec<String> = field(&s, "city").options.into_iter().map(|(export, _)| export).collect();
+    assert_eq!(cities, ["Portland", "Salem"], "the dependent list refilled for the state picked");
+    assert_eq!(field(&s, "state").value, ["OR"]);
+
+    assert!(s.apply(id, Edit::SetFieldValue { name: "state".into(), value: FieldValue::Choice(vec!["Nowhere".into()]) }).is_err());
+    assert_eq!(field(&s, "state").value, ["OR"], "a refused pick keeps the value the field had");
+    assert_eq!(field(&s, "seen").value, ["Oregon|OR|CA"], "and nothing the refusing script changed stays");
+}
+
+/// A one-page form whose text field `copy` (object 4) has widgets 5, 6 and 7, sharing one `/MK`
+/// (object 8), beside a plain text field `seen`. Opening the page runs `on_open`.
+fn three_copies_with(on_open: &str) -> Vec<u8> {
+    let hex: String = on_open.bytes().map(|b| format!("{b:02x}")).collect();
+    let widget = |x: u32| format!("<< /Type /Annot /Subtype /Widget /Parent 4 0 R /F 4 /MK 8 0 R /Rect [{x} 200 {} 220] /P 3 0 R >>", x + 60);
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 9 0 R] /DA (/Helv 12 Tf 0 g) >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R 9 0 R] /AA << /O << /S /JavaScript /JS <{hex}> >> >> >>"),
+        "<< /FT /Tx /T (copy) /V (x) /Kids [5 0 R 6 0 R 7 0 R] >>".into(),
+        widget(10),
+        widget(80),
+        widget(150),
+        "<< /BC [0 0 0] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (seen) /F 4 /Rect [10 100 200 120] /P 3 0 R >>".into(),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+fn three_copies() -> Vec<u8> {
+    three_copies_with("")
+}
+
+/// A script's change to `getField("name.N")` is written to that widget alone, also when it shares
+/// its `/MK` with the others; one to the field reaches every widget, whatever each had.
+#[test]
+fn a_script_changes_one_widget_of_a_field() {
+    let mut s = Session::new();
+    let id = s.open("copies.pdf", None, Arc::new(three_copies()), None).unwrap();
+    let widget =
+        |s: &Session, n: u32| s.get(id).unwrap().editor.as_ref().unwrap().cos.get(pdfcraft_cos::ObjRef::new(n, 0)).as_dict().cloned().unwrap();
+    let fill = |s: &Session, n: u32| {
+        let cos = &s.get(id).unwrap().editor.as_ref().unwrap().cos;
+        widget(s, n).get(b"MK").map(|m| cos.resolve(m)).and_then(|m| m.as_dict().map(|d| d.contains(b"BG"))).unwrap()
+    };
+    let flags = |s: &Session| [5, 6, 7].map(|n| widget(s, n).int(b"F").unwrap());
+
+    let script = "var b = getField('copy.1'); b.fillColor = color.red; b.display = display.hidden; b.rotation = 90; \
+                  getField('copy.2').rect = [150, 260, 200, 240];";
+    let o = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(o.error, None, "{o:?}");
+    assert_eq!([5, 6, 7].map(|n| fill(&s, n)), [false, true, false]);
+    assert_eq!(flags(&s), [4, 6, 4]);
+    let form = s.get(id).unwrap().form.iter().find(|f| f.name == "copy").unwrap().clone();
+    assert_eq!(form.widgets.iter().map(|w| w.rotation).collect::<Vec<_>>(), [0, 90, 0]);
+    assert_eq!(
+        form.widgets.iter().map(|w| w.rect).collect::<Vec<_>>(),
+        [[10.0, 200.0, 70.0, 220.0], [80.0, 200.0, 140.0, 220.0], [150.0, 240.0, 200.0, 260.0]]
+    );
+
+    // The first widget shows already: setting the field still shows the second.
+    s.run_javascript(id, "getField('copy').display = display.visible; getField('copy').fillColor = color.red;", None).unwrap();
+    assert_eq!(flags(&s), [4, 4, 4]);
+    assert_eq!([5, 6, 7].map(|n| fill(&s, n)), [true, true, true]);
+    s.undo(id).unwrap();
+    s.undo(id).unwrap();
+    assert_eq!((flags(&s), [5, 6, 7].map(|n| fill(&s, n))), ([4, 4, 4], [false, false, false]));
+}
+
+/// A page action that hides one widget changes the view of that widget, not the document.
+#[test]
+fn a_page_action_hides_one_widget_in_the_view_only() {
+    let mut s = Session::new();
+    let id = s.open("copies.pdf", None, Arc::new(three_copies_with("getField('copy.1').hidden = true;")), None).unwrap();
+    let before = s.get(id).unwrap().edit_generation();
+    let run = s.show_page(id, 0, 0.0);
+    assert!(run.output.errors.is_empty(), "{run:?}");
+    let doc = s.get(id).unwrap();
+    assert_eq!([0, 1, 2].map(|w| doc.shown_by_scripts("copy", w)), [None, Some(false), None]);
+    assert_eq!(doc.edit_generation(), before);
+}
+
+/// Typing runs the field's Keystroke script for each change with `willCommit` false: it sees the
+/// text before the change, the change and the part replaced (in UTF-16 units), and may rewrite,
+/// move or refuse it; what it does to other fields is applied after.
+#[test]
+fn typing_runs_the_keystroke_script_for_each_change() {
+    use crate::typing::Typing;
+    let mut s = Session::new();
+    let id = s.open("copies.pdf", None, Arc::new(three_copies()), None).unwrap();
+    let set = |s: &mut Session, script: &str| {
+        s.apply(id, Edit::SetFieldScript { name: "copy".into(), event: "keystroke".into(), script: Some(script.into()) }).unwrap();
+    };
+    let typed = |s: &Session, t: Typing<'_>| {
+        let doc = s.get(id).unwrap();
+        doc.typing(doc.form.iter().find(|f| f.name == "copy").unwrap(), &t, false)
+    };
+    assert!(typed(&s, Typing { value: "", range: 0..0, change: "a", full: "a" }).is_none(), "no script");
+
+    set(
+        &mut s,
+        "if (!event.willCommit) { \
+           getField('seen').value = [event.value, event.change, event.changeEx, event.selStart, event.selEnd, event.fieldFull, AFMergeChange(event)].join('|'); \
+           if (event.change == 'x') event.rc = false; \
+           if (event.change == 'front') { event.selStart = 0; event.selEnd = 0; } \
+           event.change = event.change.toUpperCase(); }",
+    );
+    // An emoji is one character and two UTF-16 units.
+    let t = typed(&s, Typing { value: "\u{1f600}bc", range: 1..2, change: "d", full: "de" }).unwrap();
+    assert_eq!((t.accepted, t.range.clone(), t.change.as_str()), (true, 1..2, "D"));
+    assert!(s.apply_typing(id, t.effects).unwrap());
+    let seen = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "seen").unwrap().value.clone();
+    assert_eq!(seen(&s), ["\u{1f600}bc|d|de|2|3|true|\u{1f600}dc"]);
+    assert!(!typed(&s, Typing { value: "a", range: 1..1, change: "x", full: "x" }).unwrap().accepted);
+    let t = typed(&s, Typing { value: "ab", range: 2..2, change: "front", full: "front" }).unwrap();
+    assert_eq!((t.range, t.change.as_str()), (0..0, "FRONT"));
+
+    // A script that fails leaves the change alone and says why.
+    set(&mut s, "event.change = 'no'; missing();");
+    let t = typed(&s, Typing { value: "", range: 0..0, change: "a", full: "a" }).unwrap();
+    assert_eq!((t.accepted, t.change.as_str()), (true, "a"));
+    s.take_js_output(id);
+    s.apply_typing(id, t.effects).unwrap();
+    assert!(s.take_js_output(id).errors.iter().any(|e| e.contains("missing")));
+}
+
 /// One 612×300 page with the content stream `body`. Object 4 is Helvetica; `resources` is what
 /// the page's /Resources holds.
 fn one_line_page(resources: &str, body: &str) -> Vec<u8> {

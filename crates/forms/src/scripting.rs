@@ -79,6 +79,91 @@ pub struct FieldChange {
     pub highlight: Option<String>,
     /// `Helvetica`, `Times-Roman` or `Courier`.
     pub text_font: Option<String>,
+    /// What changed in some of the field's widgets only, written after the rest.
+    pub widgets: Vec<WidgetChange>,
+}
+
+/// A script's change to one widget of a field with several (`getField("name.N")`). Each property
+/// is as in [`FieldChange`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WidgetChange {
+    /// The widget's 0-based place in the field.
+    pub index: usize,
+    pub display: Option<i32>,
+    pub rect: Option<[f64; 4]>,
+    pub rotation: Option<i64>,
+    pub caption: Option<String>,
+    pub fill_color: Option<Vec<String>>,
+    pub stroke_color: Option<Vec<String>>,
+    pub line_width: Option<f64>,
+    pub border_style: Option<String>,
+}
+
+/// Write one widget's own change.
+fn write_widget(doc: &mut Document, f: &Field, c: &WidgetChange) -> Result<(), FormError> {
+    let w = f.widgets.get(c.index).ok_or_else(|| FormError::Invalid(format!("{} has no widget {}", f.name, c.index)))?;
+    if let Some(display) = c.display {
+        write_display(doc, w.obj, display)?;
+    }
+    if let Some(rect) = c.rect {
+        write_rect(doc, w.obj, rect)?;
+    }
+    let look = crate::LookPatch {
+        fill: c.fill_color.as_deref().map(js_color).transpose()?,
+        border: c.stroke_color.as_deref().map(js_color).transpose()?,
+        width: c.line_width,
+        style: c.border_style.as_deref().map(border_style).transpose()?,
+        ..Default::default()
+    };
+    if look == crate::LookPatch::default() && c.rect.is_none() && c.caption.is_none() && c.rotation.is_none() {
+        return Ok(());
+    }
+    crate::author::patch_one_widget(doc, f, c.index, &look)?;
+    if c.caption.is_some() || c.rotation.is_some() {
+        let props = crate::FieldProps {
+            caption: c.caption.clone().map(|caption| (c.index, caption)),
+            rotation: c.rotation.map(|r| (c.index, r)),
+            ..Default::default()
+        };
+        crate::author::set_props_object(doc, &f.name, f.obj, &props)?;
+    }
+    Ok(())
+}
+
+/// Write `field.display` into a widget's annotation flags.
+fn write_display(doc: &mut Document, widget: ObjRef, display: i32) -> Result<(), FormError> {
+    let old = doc.get(widget).as_dict().and_then(|d| d.int(b"F")).unwrap_or(0);
+    // Hidden 2, Print 4, NoView 32 (Table 167).
+    let base = old & !(2 | 4 | 32);
+    let new = match display {
+        1 => base | 2 | 4,
+        2 => base,
+        3 => base | 4 | 32,
+        _ => base | 4,
+    };
+    if new != old {
+        doc.update_dict(widget, |d| d.set(b"F".to_vec(), Object::Int(new)))?;
+    }
+    Ok(())
+}
+
+fn write_rect(doc: &mut Document, widget: ObjRef, rect: [f64; 4]) -> Result<(), FormError> {
+    if !rect.iter().all(|v| v.is_finite() && v.abs() <= 1e7) || rect[2] < rect[0] || rect[3] < rect[1] {
+        return Err(FormError::Invalid("invalid script rectangle".into()));
+    }
+    doc.update_dict(widget, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
+    Ok(())
+}
+
+fn border_style(style: &str) -> Result<crate::BorderStyle, FormError> {
+    match style {
+        "solid" => Ok(crate::BorderStyle::Solid),
+        "dashed" => Ok(crate::BorderStyle::Dashed),
+        "beveled" => Ok(crate::BorderStyle::Beveled),
+        "inset" => Ok(crate::BorderStyle::Inset),
+        "underline" => Ok(crate::BorderStyle::Underline),
+        _ => Err(FormError::Invalid("unsupported borderStyle".into())),
+    }
 }
 
 impl FieldChange {
@@ -186,6 +271,14 @@ pub trait Scripts {
     /// Run `script` for `event` on `target`, whose value is `value`; `fields` is the whole form.
     fn run(&mut self, event: FieldEvent, script: &str, target: &Field, value: &str, fields: &[Field], doc: &Document) -> ScriptResult;
 
+    /// Run `script`, `target`'s Keystroke script, as its value changes (`event.willCommit`
+    /// false): `value` is the value before the change, and `change` the item going in, its text
+    /// (`event.change`) and its export value (`event.changeEx`) (#8688). Without a script engine
+    /// nothing runs.
+    fn run_change(&mut self, _script: &str, _target: &Field, value: &str, _change: (&str, &str), _fields: &[Field], _doc: &Document) -> ScriptResult {
+        ScriptResult { rc: true, value: value.to_string(), value_set: false, changes: Vec::new(), message: None }
+    }
+
     /// [`Self::run`] again for an appearance, with dates written in English names (`util.printd`)
     /// because no font of the field can draw the date language's (#5303); what it logs was
     /// already logged by the first run. `None` when it can't: no English dates here, or the
@@ -242,6 +335,24 @@ pub(crate) fn accept(doc: &mut Document, f: &Field, value: &str, scripts: &mut d
         v = r.value;
     }
     Ok((v, refresh_field))
+}
+
+/// Run a choice field's Keystroke script for a pick before it is committed (`event.willCommit`
+/// false), as Acrobat does when an item is chosen: `change` is the item's text and `change_ex`
+/// its export value (#8688). Applies what the script changed in other fields; `rc = false`
+/// refuses the pick. Returns whether the script changed `f` itself, which is then read again.
+pub(crate) fn pick(doc: &mut Document, f: &Field, change: &str, change_ex: &str, scripts: &mut dyn Scripts) -> Result<bool, FormError> {
+    let Some(js) = &f.actions.scripts.keystroke else { return Ok(false) };
+    let all = fields(doc);
+    let before = f.value.first().map_or("", String::as_str);
+    let r = scripts.run_change(js, f, before, (change, change_ex), &all, doc);
+    let changed_self = r.changes.iter().any(|change| change.name == f.name && change.object.is_none_or(|id| id == f.obj));
+    apply_changes(doc, &r.changes, &f.name, Some(f.obj), scripts)?;
+    if !r.rc {
+        let message = r.message.unwrap_or_else(|| format!("The value entered does not match the format of the field [ {} ]", f.name));
+        return Err(FormError::Invalid(message));
+    }
+    Ok(changed_self)
 }
 
 /// The text a custom Format script shows for `value`, if the field has one.
@@ -378,6 +489,9 @@ pub(crate) fn apply_changes(
         for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
             js_color(color)?;
         }
+        for color in c.widgets.iter().flat_map(|w| [&w.fill_color, &w.stroke_color]).flatten() {
+            js_color(color)?;
+        }
     }
     let all = fields(doc);
     let mut mk_owners: std::collections::HashMap<ObjRef, Vec<ObjRef>> = std::collections::HashMap::new();
@@ -443,18 +557,7 @@ pub(crate) fn apply_changes(
         }
         if let Some(display) = c.display {
             for w in &f.widgets {
-                let old = doc.get(w.obj).as_dict().and_then(|d| d.int(b"F")).unwrap_or(0);
-                // Hidden 2, Print 4, NoView 32 (Table 167).
-                let base = old & !(2 | 4 | 32);
-                let new = match display {
-                    1 => base | 2 | 4,
-                    2 => base,
-                    3 => base | 4 | 32,
-                    _ => base | 4,
-                };
-                if new != old {
-                    doc.update_dict(w.obj, |d| d.set(b"F".to_vec(), Object::Int(new)))?;
-                }
+                write_display(doc, w.obj, display)?;
             }
         }
         if c.fill_color.is_some() || c.stroke_color.is_some() {
@@ -465,18 +568,7 @@ pub(crate) fn apply_changes(
             fill: c.fill_color.as_deref().map(js_color).transpose()?,
             border: c.stroke_color.as_deref().map(js_color).transpose()?,
             width: c.line_width,
-            style: c
-                .border_style
-                .as_deref()
-                .map(|style| match style {
-                    "solid" => Ok(crate::BorderStyle::Solid),
-                    "dashed" => Ok(crate::BorderStyle::Dashed),
-                    "beveled" => Ok(crate::BorderStyle::Beveled),
-                    "inset" => Ok(crate::BorderStyle::Inset),
-                    "underline" => Ok(crate::BorderStyle::Underline),
-                    _ => Err(FormError::Invalid("unsupported borderStyle".into())),
-                })
-                .transpose()?,
+            style: c.border_style.as_deref().map(border_style).transpose()?,
             ..Default::default()
         };
         if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
@@ -493,11 +585,8 @@ pub(crate) fn apply_changes(
             )?;
         }
         if let Some(rect) = c.rect {
-            if !rect.iter().all(|v| v.is_finite() && v.abs() <= 1e7) || rect[2] < rect[0] || rect[3] < rect[1] {
-                return Err(FormError::Invalid("invalid script rectangle".into()));
-            }
             let widget = f.widgets.first().ok_or_else(|| FormError::Invalid("field has no widget rectangle".into()))?;
-            doc.update_dict(widget.obj, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
+            write_rect(doc, widget.obj, rect)?;
             crate::author::redraw_field_object(doc, &c.name, f.obj)?;
         }
         if let Some(icon) = c.icon {
@@ -540,6 +629,9 @@ pub(crate) fn apply_changes(
                 return Err(FormError::Invalid(format!("{} is not a push button", f.name)));
             }
             crate::author::set_props_object(doc, &f.name, f.obj, &crate::FieldProps { caption_all: Some(caption.clone()), ..Default::default() })?;
+        }
+        for widget in &c.widgets {
+            write_widget(doc, f, widget)?;
         }
     }
     Ok(())

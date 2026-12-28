@@ -36,6 +36,8 @@ pub(crate) struct LiveView {
     timers_of: Option<std::sync::Weak<std::sync::Mutex<pdfcraft_js::session::ScriptSession>>>,
     /// `display` page actions and timers gave fields, by name, over the document's own flags.
     shown: BTreeMap<String, i32>,
+    /// The same for single widgets of a field, by its name and the widget's place, over `shown`.
+    shown_widgets: BTreeMap<(String, usize), i32>,
     /// Icons page actions and timers gave push buttons (`buttonSetIcon`), by name: the icon's
     /// form object (`None`: no icon), over the button's own.
     icons: BTreeMap<String, Option<u64>>,
@@ -45,6 +47,12 @@ pub(crate) struct LiveView {
 }
 
 impl LiveView {
+    /// The `display` scripts gave widget `widget` of field `name`, if any.
+    fn display(&self, name: &str, widget: usize) -> Option<i32> {
+        let own = (!self.shown_widgets.is_empty()).then(|| self.shown_widgets.get(&(name.to_owned(), widget))).flatten();
+        own.or_else(|| self.shown.get(name)).copied()
+    }
+
     /// The timers, unless the realm that set them was replaced since.
     fn timers(&mut self, runtime: &Runtime) -> &mut Vec<Due> {
         if self.timers_of.as_ref().and_then(std::sync::Weak::upgrade).is_none_or(|r| !std::sync::Arc::ptr_eq(&r, runtime)) {
@@ -107,6 +115,13 @@ pub(crate) fn live_state(
     let mut s = field_state(cos, f, info);
     if let Some(d) = doc.live.shown.get(&f.name) {
         s.display = *d;
+        s.widgets.iter_mut().for_each(|w| w.display = *d);
+    }
+    if !doc.live.shown_widgets.is_empty() {
+        for (i, w) in s.widgets.iter_mut().enumerate() {
+            w.display = doc.live.shown_widgets.get(&(f.name.clone(), i)).copied().unwrap_or(w.display);
+        }
+        s.show_widget(0);
     }
     if let Some(icon) = doc.live.icons.get(&f.name) {
         s.icon = *icon;
@@ -136,8 +151,8 @@ pub(crate) fn with_live_view(doc: &Document, config: pdfcraft_render::RenderConf
     let annotations: Vec<(i32, i32, bool)> = doc
         .form
         .iter()
-        .filter_map(|f| live.shown.get(&f.name).map(|d| (f, on_screen(*d))))
-        .flat_map(|(f, on)| f.widgets.iter().filter_map(move |w| object(w).map(|(n, g)| (n, g, on))))
+        .flat_map(|f| f.widgets.iter().enumerate().filter_map(move |(i, w)| Some((object(w)?, on_screen(live.display(&f.name, i)?)))))
+        .map(|((n, g), on)| (n, g, on))
         .collect();
     let appearances: Vec<(i32, i32, i32, i32)> = doc
         .form
@@ -176,12 +191,15 @@ pub(crate) fn set_layers(doc: &mut Document, layers: &[(usize, bool)]) -> bool {
     changed
 }
 
+/// Fields shown or hidden, by name, with the widget when it is one of several.
+type ShownChanges = Vec<(String, Option<usize>, i32)>;
+
 /// Push buttons given another icon, by name: the icon's form object (`None`: no icon).
 type IconChanges = Vec<(String, Option<u64>)>;
 
 /// The `display` and icon changes in `o`, against the fields as they were (`states`), taken out
 /// of it: shown in the view instead of written into the document.
-fn take_view_changes(states: &[pdfcraft_js::FieldState], o: &mut Outcome) -> (Vec<(String, i32)>, IconChanges) {
+fn take_view_changes(states: &[pdfcraft_js::FieldState], o: &mut Outcome) -> (ShownChanges, IconChanges) {
     let mut shown = Vec::new();
     let mut icons = Vec::new();
     for a in &mut o.changed {
@@ -190,8 +208,21 @@ fn take_view_changes(states: &[pdfcraft_js::FieldState], o: &mut Outcome) -> (Ve
             None => states.iter().find(|s| s.name == a.name),
         };
         let Some(b) = b else { continue };
-        if a.display != b.display {
-            shown.push((a.name.clone(), a.display));
+        if a.widgets.is_empty() || a.widgets.len() != b.widgets.len() {
+            if a.display != b.display {
+                shown.push((a.name.clone(), None, a.display));
+                a.display = b.display;
+            }
+        } else if a.widgets.iter().zip(&b.widgets).any(|(a, b)| a.display != b.display) {
+            if a.widgets.iter().all(|w| w.display == a.display) {
+                shown.push((a.name.clone(), None, a.display));
+            } else {
+                let own = a.widgets.iter().zip(&b.widgets).enumerate().filter(|(_, (a, b))| a.display != b.display);
+                shown.extend(own.map(|(i, (w, _))| (a.name.clone(), Some(i), w.display)));
+            }
+            for (a, b) in a.widgets.iter_mut().zip(&b.widgets) {
+                a.display = b.display;
+            }
             a.display = b.display;
         }
         if a.icon_written && a.icon != b.icon {
@@ -211,11 +242,12 @@ impl Session {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { return };
         let runtime = doc.js_runtime.clone();
         doc.live.schedule(&runtime, &o.timers);
-        let before = doc.live.shown.len();
+        let before = (doc.live.shown.len(), doc.live.shown_widgets.len());
         let icons = doc.live.icons.len();
         doc.live.shown.retain(|name, _| !written.contains(name));
+        doc.live.shown_widgets.retain(|(name, _), _| !written.contains(name));
         doc.live.icons.retain(|name, _| !written.contains(name));
-        if doc.live.shown.len() != before || doc.live.icons.len() != icons {
+        if (doc.live.shown.len(), doc.live.shown_widgets.len()) != before || doc.live.icons.len() != icons {
             use_live_view(doc);
         }
         set_layers(doc, &o.layers);
@@ -301,19 +333,26 @@ impl Session {
 
     /// Show the fields a page action or timer of document `id` showed or hid (`shown`) or gave
     /// another icon (`icons`), and add the pages they are on to `run`.
-    fn show_view_changes(&mut self, id: DocId, shown: Vec<(String, i32)>, icons: IconChanges, run: &mut ScriptRun) {
+    fn show_view_changes(&mut self, id: DocId, shown: ShownChanges, icons: IconChanges, run: &mut ScriptRun) {
         if shown.is_empty() && icons.is_empty() {
             return;
         }
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { return };
-        for name in shown.iter().map(|(n, _)| n).chain(icons.iter().map(|(n, _)| n)) {
+        for name in shown.iter().map(|(n, ..)| n).chain(icons.iter().map(|(n, _)| n)) {
             for p in doc.form.iter().filter(|f| f.name == *name).flat_map(|f| f.widgets.iter().filter_map(|w| w.page)) {
                 if !run.pages.contains(&p) {
                     run.pages.push(p);
                 }
             }
         }
-        doc.live.shown.extend(shown);
+        for (name, widget, display) in shown {
+            if let Some(i) = widget {
+                doc.live.shown_widgets.insert((name, i), display);
+            } else {
+                doc.live.shown_widgets.retain(|(n, _), _| *n != name);
+                doc.live.shown.insert(name, display);
+            }
+        }
         doc.live.icons.extend(icons);
         use_live_view(doc);
     }
@@ -412,11 +451,11 @@ impl Session {
 }
 
 impl Document {
-    /// Whether the document's page actions and timers show field `name` on screen (`Some`), over
+    /// Whether the document's page actions and timers show widget `widget` (0-based) of field `name` on screen (`Some`), over
     /// its widgets' own Hidden and NoView flags; `None` when they left it as the document has it.
     /// For the viewer's hit test: a frame they showed takes presses, and one they hid doesn't.
-    pub fn shown_by_scripts(&self, name: &str) -> Option<bool> {
-        self.live.shown.get(name).map(|d| on_screen(*d))
+    pub fn shown_by_scripts(&self, name: &str, widget: usize) -> Option<bool> {
+        self.live.display(name, widget).map(on_screen)
     }
 }
 
