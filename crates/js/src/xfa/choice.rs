@@ -6,6 +6,7 @@
 use boa_engine::{Context, JsObject, JsResult, JsString, JsValue};
 
 use super::host::{XHost, host};
+use super::model::MAX_VALUE;
 use std::collections::HashMap;
 
 use super::props::{
@@ -137,9 +138,22 @@ pub(crate) fn selected_index(h: &mut XHost, node: usize) -> Option<i64> {
 pub(crate) fn edit_value(h: &mut XHost, node: usize) -> String {
     settle(h, node);
     let value = h.nodes.get(node).map(|n| n.value.clone()).unwrap_or_default();
+    // An unset field shows nothing, whatever entry saves the empty value; other widgets show their value as it is.
+    if value.is_empty() || !is_choice_list(h, node) {
+        return value;
+    }
     let (shown, Some(saved)) = which(h, node) else { return value };
-    let label = |one: &str| list_position(h, node, saved, one).and_then(|i| list_text(h, node, shown, i));
-    value.split('\n').map(|one| label(one).unwrap_or_else(|| one.to_string())).collect::<Vec<_>>().join("\n")
+    let (shown, saved) = (list_entries(h, node, shown), list_entries(h, node, saved));
+    // The first entry with a value is the one that counts. A long label under many picks is cut to what a value may hold.
+    let mut labels: HashMap<&str, &str> = HashMap::new();
+    for ((_, code), (_, label)) in saved.iter().zip(&shown) {
+        labels.entry(code).or_insert(label);
+    }
+    let lines = value.split('\n').enumerate().flat_map(|(i, one)| {
+        let text = labels.get(one).copied().unwrap_or(one);
+        (i > 0).then_some('\n').into_iter().chain(text.chars())
+    });
+    lines.take(MAX_VALUE.max(value.len())).collect()
 }
 
 /// `selectedIndex = i`: the field's value becomes what entry `i` saves, or nothing for -1; an index no entry has changes
