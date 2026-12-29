@@ -20,10 +20,11 @@ pub fn is_thai(c: char) -> bool {
     matches!(u32::from(c), 0x0E00..=0x0E7F)
 }
 
-/// Thai vowel signs and tone marks drawn on the consonant before them, and Sara Am, which the
-/// face splits over it: a line never breaks before one, so a mark stays on its letter.
+/// Characters drawn on the one before them: Thai vowel signs and tone marks, Sara Am, which the
+/// face splits over its consonant, and the combining diacritical marks [`fallback_pieces`] draws
+/// with their letter (`e` + U+030C). A line never breaks before one, so a mark stays on its letter.
 pub fn joins_previous(c: char) -> bool {
-    matches!(u32::from(c), 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
+    is_mark(c) || matches!(u32::from(c), 0x0E31 | 0x0E33..=0x0E3A | 0x0E47..=0x0E4E)
 }
 
 /// Why Thai text can't be drawn, for a message an agent or user can act on.
@@ -57,12 +58,26 @@ pub fn latin_message(e: GlyphError, text: &str) -> String {
 /// the bundled Inter face; and the text between them, left to the standard font. An error when a
 /// run can't be shaped (no Thai face, a missing character).
 pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>, GlyphError> {
-    #[derive(Clone, Copy, PartialEq)]
-    enum Run {
-        Thai,
-        Latin,
-        Standard,
-    }
+    fallback_runs(line, thai, latin)
+        .into_iter()
+        .map(|(run, s)| match run {
+            Run::Thai => shape_thai(&s).map(Piece::Shaped),
+            Run::Latin => shape_latin(&s).map(Piece::Shaped),
+            Run::Standard => Ok(Piece::Latin(s)),
+        })
+        .collect()
+}
+
+/// What draws a run of text: the Thai face, the bundled Inter face or the standard font.
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    Thai,
+    Latin,
+    Standard,
+}
+
+/// `line` split into the runs [`fallback_pieces`] shapes or leaves to the standard font.
+fn fallback_runs(line: &str, thai: bool, latin: bool) -> Vec<(Run, String)> {
     let kind = |c: char| {
         if thai && is_thai(c) {
             Run::Thai
@@ -97,13 +112,7 @@ pub fn fallback_pieces(line: &str, thai: bool, latin: bool) -> Result<Vec<Piece>
             _ => runs.push((k, c.to_string())),
         }
     }
-    runs.into_iter()
-        .map(|(run, s)| match run {
-            Run::Thai => shape_thai(&s).map(Piece::Shaped),
-            Run::Latin => shape_latin(&s).map(Piece::Shaped),
-            Run::Standard => Ok(Piece::Latin(s)),
-        })
-        .collect()
+    runs
 }
 
 /// A combining diacritical mark (U+0300–U+036F), drawn on the letter before it.
@@ -115,13 +124,29 @@ fn is_mark(c: char) -> bool {
 /// measured by `standard`. Text with nothing for the fallback faces, or that they can't shape, is
 /// measured by `standard` as a whole (drawing then reports why).
 pub fn fallback_width(text: &str, size: f64, thai: bool, latin: bool, standard: impl Fn(&str, f64) -> f64) -> f64 {
+    shaped_width(text, size, thai, latin, &standard).unwrap_or_else(|| standard(text, size))
+}
+
+/// [`fallback_width`], or `None` for text with nothing for the fallback faces, or that they can't
+/// shape. As [`pieces_width`] sums [`fallback_pieces`], but a run measured before isn't shaped
+/// again.
+pub fn shaped_width(text: &str, size: f64, thai: bool, latin: bool, standard: impl Fn(&str, f64) -> f64) -> Option<f64> {
     if !text.chars().any(|c| (thai && is_thai(c)) || (latin && latin_fallback(c))) {
-        return standard(text, size);
+        return None;
     }
-    match fallback_pieces(text, thai, latin) {
-        Ok(pieces) => pieces_width(&pieces, size, 0.0, standard),
-        Err(_) => standard(text, size),
+    let mut width = 0.0;
+    for (run, s) in fallback_runs(text, thai, latin) {
+        let advances = match run {
+            Run::Thai => thai_advances(&s)?,
+            Run::Latin => latin_advances(&s)?,
+            Run::Standard => {
+                width += standard(&s, size);
+                continue;
+            }
+        };
+        width += advances.iter().map(|a| a * size + 0.0).sum::<f64>();
     }
+    Some(width)
 }
 
 /// A piece of a line of shaped text, in drawing order.
@@ -152,10 +177,86 @@ pub fn thai_width(text: &str, size: f64, latin: impl Fn(&str, f64) -> f64) -> f6
     if !text.chars().any(is_thai) {
         return latin(text, size);
     }
-    match thai_pieces(text) {
-        Ok(pieces) => pieces_width(&pieces, size, 0.0, latin),
-        Err(_) => latin(text, size),
+    // As `pieces_width` sums `thai_pieces`: each run in order, a Thai run cluster by cluster. Its clusters' advances
+    // come from `thai_advances`, so a run measured before isn't shaped again.
+    let mut runs: Vec<(bool, &str)> = Vec::new();
+    let mut start = 0;
+    for (at, c) in text.char_indices() {
+        if at > start && is_thai(c) != runs_thai(text, start) {
+            runs.push((runs_thai(text, start), &text[start..at]));
+            start = at;
+        }
     }
+    runs.push((runs_thai(text, start), &text[start..]));
+    let mut width = 0.0;
+    for (thai, run) in runs {
+        width += if thai {
+            let Some(advances) = thai_advances(run) else { return latin(text, size) };
+            advances.iter().map(|a| a * size + 0.0).sum::<f64>()
+        } else {
+            latin(run, size)
+        };
+    }
+    width
+}
+
+/// Whether the character at byte `at` of `text` is Thai.
+fn runs_thai(text: &str, at: usize) -> bool {
+    text[at..].chars().next().is_some_and(is_thai)
+}
+
+/// Shaped runs up to this many bytes have their advances remembered; a longer one is shaped each time it is measured.
+const MAX_REMEMBERED_RUN: usize = 64;
+/// At most this many runs of each face are remembered per thread; past it that face's list starts again.
+const MAX_REMEMBERED_RUNS: usize = 4096;
+
+/// The per-em advance of each shaped cluster of the runs measured, `None` for a run the face can't shape.
+type Advances = std::cell::RefCell<HashMap<String, Option<std::rc::Rc<[f64]>>>>;
+
+thread_local! {
+    /// The Thai runs measured on this thread. Layout measures the same letters again and again (each letter of a word
+    /// to find its widest glyph or where a long word breaks), and shaping one costs far more than a standard font's
+    /// letter's width (#10396).
+    static THAI_ADVANCES: Advances = Advances::default();
+    /// The same for the runs the bundled Inter face draws.
+    static LATIN_ADVANCES: Advances = Advances::default();
+}
+
+/// The per-em advances of the shaped clusters of Thai run `run`, in order; `None` when the Thai face can't shape it.
+fn thai_advances(run: &str) -> Option<std::rc::Rc<[f64]>> {
+    THAI_ADVANCES.with(|cache| advances(cache, run, shape_thai))
+}
+
+/// [`thai_advances`] for a run of the bundled Inter face.
+fn latin_advances(run: &str) -> Option<std::rc::Rc<[f64]>> {
+    LATIN_ADVANCES.with(|cache| advances(cache, run, shape_latin))
+}
+
+fn advances(cache: &Advances, run: &str, shape: fn(&str) -> Result<Vec<ShapedCluster>, GlyphError>) -> Option<std::rc::Rc<[f64]>> {
+    let shape = |run: &str| -> Option<std::rc::Rc<[f64]>> {
+        #[cfg(test)]
+        SHAPED_FOR_WIDTH.with(|n| n.set(n.get() + 1));
+        shape(run).ok().map(|clusters| clusters.iter().map(|c| c.advance).collect())
+    };
+    if run.len() > MAX_REMEMBERED_RUN {
+        return shape(run);
+    }
+    if let Some(known) = cache.borrow().get(run) {
+        return known.clone();
+    }
+    let advances = shape(run);
+    let mut cache = cache.borrow_mut();
+    if cache.len() >= MAX_REMEMBERED_RUNS {
+        cache.clear();
+    }
+    cache.insert(run.to_string(), advances.clone());
+    advances
+}
+
+// Runs shaped to measure them on this thread, for the tests that they are remembered.
+#[cfg(test)]
+thread_local! {
+    static SHAPED_FOR_WIDTH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The width of `pieces` at `size`, with `spacing` after each shaped cluster (as `Tc` moves the
@@ -628,6 +729,7 @@ mod tests {
     fn thai_runs_are_shaped_and_the_rest_left_to_the_standard_font() {
         assert_eq!(thai_pieces("Hello").unwrap(), [Piece::Latin("Hello".into())]);
         assert!(joins_previous('\u{0E49}') && joins_previous('\u{0E33}') && !joins_previous('ก') && !joins_previous('a'));
+        assert!(joins_previous('\u{030C}') && !joins_previous('ě'), "a combining caron joins its letter, a composed letter stands alone");
         assert_eq!((first_undrawable("Café\nпривет"), thai_refusal("Café"), thai_reach("Hg")), (Some('п'), None, None));
         if crate::document_thai_font().is_none() {
             assert_eq!(thai_pieces("น้ำ 1"), Err(GlyphError::NoFont));
@@ -648,5 +750,42 @@ mod tests {
         let text: String = clusters([pieces.as_slice()]).map(|c| c.text.as_str()).collect();
         assert_eq!(text, "ชื่อบุญฤทธิ์");
         assert!(thai_width("น้ำ", 10.0, |_, _| 0.0) > 0.0);
+    }
+
+    /// #10396: a Thai run measured again is not shaped again, and measures the same as `thai_pieces` and `pieces_width`
+    /// give, at any size.
+    #[test]
+    fn a_thai_run_measured_again_is_not_shaped_again() {
+        let latin = |s: &str, size: f64| s.chars().count() as f64 * size * 0.5;
+        let text = "ชื่อ: บุญฤทธิ์ 12";
+        let shaped = || SHAPED_FOR_WIDTH.with(std::cell::Cell::get);
+        let first = thai_width(text, 10.0, latin);
+        let after_first = shaped();
+        for size in [10.0, 7.5, 31.0] {
+            let expected = match thai_pieces(text) {
+                Ok(pieces) => pieces_width(&pieces, size, 0.0, latin),
+                Err(_) => latin(text, size),
+            };
+            assert_eq!(thai_width(text, size, latin).to_bits(), expected.to_bits(), "at {size}");
+        }
+        assert_eq!(shaped(), after_first, "the runs were shaped once, by the first measuring");
+        assert_eq!(thai_width(text, 10.0, latin).to_bits(), first.to_bits());
+    }
+
+    /// #10704: the letters the bundled face draws are remembered as Thai runs are, and measure as `fallback_pieces` and
+    /// `pieces_width` give, at any size.
+    #[test]
+    fn a_fallback_run_measured_again_is_not_shaped_again() {
+        let standard = |s: &str, size: f64| s.chars().count() as f64 * size * 0.5;
+        let text = "Příliš žluťoučký ke\u{30C}";
+        let shaped = || SHAPED_FOR_WIDTH.with(std::cell::Cell::get);
+        fallback_width(text, 10.0, true, true, standard);
+        let after_first = shaped();
+        assert!(after_first > 0, "the runs are shaped through the remembered advances");
+        for size in [10.0, 7.5, 31.0] {
+            let expected = pieces_width(&fallback_pieces(text, true, true).unwrap(), size, 0.0, standard);
+            assert_eq!(fallback_width(text, size, true, true, standard).to_bits(), expected.to_bits(), "at {size}");
+        }
+        assert_eq!(shaped(), after_first, "the runs were shaped once, by the first measuring");
     }
 }
