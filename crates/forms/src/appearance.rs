@@ -528,6 +528,12 @@ pub(crate) fn is_round(doc: &Document, wd: &Dict) -> bool {
     matches!(wd.get(b"PCXfaRound").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true)))
 }
 
+/// Whether the cross check box or radio button `wd` shows runs from corner to corner (`/PCXfaCross
+/// true`, written by the XFA layout).
+fn has_full_cross(doc: &Document, wd: &Dict) -> bool {
+    matches!(wd.get(b"PCXfaCross").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true)))
+}
+
 /// [`frame`] for a round check button: the `/MK /BG` background as a disc and the `/MK /BC`
 /// border as a circle, both centred in the `w` × `h` box and as wide as its shorter side. A
 /// dashed border stays dashed and an underline stays an underline; any other style is drawn
@@ -1074,9 +1080,12 @@ pub fn check_box_states(doc: &mut Document, w: &Widget, kind: FieldKind, on_name
     let (page_w, page_h) = ((w.rect[2] - w.rect[0]).max(1.0), (w.rect[3] - w.rect[1]).max(1.0));
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
     let (width, height) = (place.layout_w, place.layout_h);
-    let (frame_c, _) = frame(doc, &wd, width, height);
+    let (frame_c, bw) = frame(doc, &wd, width, height);
     let style = crate::author::CheckStyle::of_widget(doc, &wd, kind);
     let da = parse_da(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(f_da));
+    let s = width.min(height);
+    // Its round ends stay inside the border.
+    let arm = if has_full_cross(doc, &wd) { ((s - mark_line(s)) / 2.0 - bw).max(0.0) } else { s * 0.25 };
     let mut form = |content: String| -> Object {
         let mut d = Dict::new();
         d.set(b"Type".to_vec(), Object::name("XObject"));
@@ -1084,8 +1093,7 @@ pub fn check_box_states(doc: &mut Document, w: &Widget, kind: FieldKind, on_name
         set_form_box(&mut d, place);
         Object::Ref(doc.add(Object::Stream(Stream::flate(d, content.as_bytes()))))
     };
-    let s = width.min(height);
-    let mark = check_mark(style, width / 2.0, height / 2.0, s, &da.color);
+    let mark = check_mark(style, width / 2.0, height / 2.0, s, arm, &da.color);
     let mut nd = Dict::new();
     nd.set(crate::name_bytes(on_name), form(format!("{frame_c}{mark}")));
     nd.set(b"Off".to_vec(), form(frame_c));
@@ -1094,9 +1102,15 @@ pub fn check_box_states(doc: &mut Document, w: &Widget, kind: FieldKind, on_name
     ap
 }
 
+/// How wide the lines of a check mark or cross are in a box whose smaller side is `s`.
+fn mark_line(s: f64) -> f64 {
+    (s * 0.1).max(1.0)
+}
+
 /// The on-state mark for `style` (#94), centred on (`cx`, `cy`) in a box whose smaller side is
-/// `s`, drawn in the fill colour operation `color` (`0 g`, `0 0 1 rg`).
-fn check_mark(style: crate::author::CheckStyle, cx: f64, cy: f64, s: f64, color: &str) -> String {
+/// `s`, drawn in the fill colour operation `color` (`0 g`, `0 0 1 rg`). A cross reaches `arm` from
+/// the centre each way.
+fn check_mark(style: crate::author::CheckStyle, cx: f64, cy: f64, s: f64, arm: f64, color: &str) -> String {
     use crate::author::CheckStyle;
     let (fill, stroke) = (color, stroke_op(color));
     // A filled polygon through `pts`.
@@ -1108,7 +1122,7 @@ fn check_mark(style: crate::author::CheckStyle, cx: f64, cy: f64, s: f64, color:
         c.push_str("h f\n");
         c
     };
-    let line = n((s * 0.1).max(1.0));
+    let line = n(mark_line(s));
     match style {
         CheckStyle::Check => format!(
             "{stroke}\n{line} w 1 J 1 j\n{} {} m {} {} l {} {} l S\n",
@@ -1120,7 +1134,7 @@ fn check_mark(style: crate::author::CheckStyle, cx: f64, cy: f64, s: f64, color:
             n(cy + s * 0.25)
         ),
         CheckStyle::Cross => {
-            let d = s * 0.25;
+            let d = arm;
             format!(
                 "{stroke}\n{line} w 1 J\n{} {} m {} {} l S\n{} {} m {} {} l S\n",
                 n(cx - d),

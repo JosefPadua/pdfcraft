@@ -676,7 +676,7 @@ fn layout_places_captions_fields_and_sizes_containers_to_their_content() {
     assert_eq!(family.face.family, crate::text::Family::Courier);
     assert_eq!(family.som, "form[0].head[0].familyName[0]");
     let agree = w.iter().find(|w| w.name == "agree").unwrap();
-    assert_eq!(agree.kind, WidgetKind::CheckBox { on: "1".into(), round: false });
+    assert_eq!(agree.kind, WidgetKind::CheckBox { on: "1".into(), round: false, mark: "8" });
     assert!((agree.rect.w - 10.0).abs() < 0.01, "a 10 pt square: {:?}", agree.rect);
     let born = w.iter().find(|w| w.name == "born").unwrap();
     assert_eq!(born.kind, WidgetKind::Date("yyyy-mm-dd".into()));
@@ -1458,6 +1458,26 @@ fn round_check_buttons_are_marked_for_a_round_appearance() {
         .map(|(n, r)| (n.to_string(), r))
         .collect();
     assert_eq!(round, expected);
+}
+
+/// A check button without a `mark` shows the one its shape stands for: a cross in a square box, a
+/// circle in a round one. One with a `mark` shows that.
+#[test]
+fn a_check_button_without_a_mark_shows_its_shapes() {
+    let check = |name: &str, attrs: &str| format!(r#"<field name="{name}" w="1in" h="0.3in"><ui><checkButton {attrs}/></ui></field>"#);
+    let body = [
+        check("square", ""),
+        check("cross", r#"mark="cross""#),
+        check("round", r#"shape="round" mark="default""#),
+        check("circle", r#"mark="circle""#),
+        check("check", r#"mark="check""#),
+        format!(r#"<exclGroup name="pick" layout="tb">{}</exclGroup>"#, check("radio", "")),
+    ]
+    .concat();
+    let fields = widget_dicts(&one_area_form(r#"layout="tb""#, &body));
+    let mark = |name: &str| fields[name].get(b"MK").and_then(Object::as_dict).and_then(|mk| mk.get(b"CA")).cloned().expect("a mark");
+    assert_eq!((mark("square"), mark("radio"), mark("round")), (mark("cross"), mark("cross"), mark("circle")));
+    assert!(mark("check") != mark("cross") && mark("check") != mark("circle"));
 }
 
 /// A template whose one draw holds `body` as rich text, in a box `w` wide.

@@ -92,11 +92,15 @@ pub enum WidgetKind {
     CheckBox {
         on: String,
         round: bool,
+        /// What it shows when on ([`crate::model::Field::check_mark`]).
+        mark: &'static str,
     },
     Radio {
         group: String,
         on: String,
         round: bool,
+        /// What it shows when on ([`crate::model::Field::check_mark`]).
+        mark: &'static str,
     },
     Button {
         caption: String,

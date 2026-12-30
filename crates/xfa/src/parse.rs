@@ -824,6 +824,22 @@ fn parse_items(n: XmlNode, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Stri
     (shown, saved)
 }
 
+/// The mark a check button shows when on, as the ZapfDingbats character a widget's `/MK /CA` names
+/// it by. Without a `mark` (or with `default`) it goes by the shape: a cross in a square box, a
+/// circle in a round one.
+fn check_mark(ui: Option<XmlNode>) -> &'static str {
+    match ui.and_then(|e| e.attribute("mark")) {
+        Some("check") => "4",
+        Some("circle") => "l",
+        Some("cross") => "8",
+        Some("diamond") => "u",
+        Some("square") => "n",
+        Some("star") => "H",
+        _ if ui.is_some_and(|e| e.attribute("shape") == Some("round")) => "l",
+        _ => "8",
+    }
+}
+
 /// A `<field>` element as the model's [`Field`]: its widget kind, caption, value, items,
 /// pictures (edit and data), scripts and access.
 fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
@@ -888,6 +904,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
         check_size: ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0),
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
+        check_mark: check_mark(ui_el),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
         comb,

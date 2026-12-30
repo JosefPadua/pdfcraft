@@ -704,6 +704,8 @@ pub struct Field {
     /// Check buttons: the side of the square (default 10 pt) and whether it is round.
     pub check_size: Option<f64>,
     pub check_round: bool,
+    /// Check buttons: what shows when on (`mark`), as its ZapfDingbats character (`/MK /CA`).
+    pub check_mark: &'static str,
     pub multiline: bool,
     /// The field doesn't scroll in the direction its text runs out (`hScrollPolicy="off"` for one
     /// line, `vScrollPolicy="off"` for several): it takes no more text than it shows.

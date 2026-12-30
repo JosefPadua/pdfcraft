@@ -75,6 +75,10 @@ const GROUPS: [(&str, &str, &str, &str, &str); 2] =
 /// reads this key).
 pub const ROUND_KEY: &[u8] = b"PCXfaRound";
 
+/// On a check box or radio button whose mark is a cross: the cross runs from corner to corner of the
+/// box, as an XFA form's does, not only across its middle (the forms layer reads this key).
+pub const CROSS_KEY: &[u8] = b"PCXfaCross";
+
 /// On an image XObject written for a picture: the SHA-256 (hex) of the picture's bytes. A
 /// re-layout (after every script event) finds the XObjects on the pages it replaces by this,
 /// and reuses them instead of decoding and embedding the same picture again. Nothing is kept
@@ -528,6 +532,12 @@ impl Emitter<'_> {
         d.set(b"BS".to_vec(), Object::Dict(bs));
         if matches!(w.kind, WidgetKind::CheckBox { round: true, .. } | WidgetKind::Radio { round: true, .. }) {
             d.set(ROUND_KEY.to_vec(), Object::Bool(true));
+        }
+        if let WidgetKind::CheckBox { mark, .. } | WidgetKind::Radio { mark, .. } = w.kind {
+            mk.set(b"CA".to_vec(), Object::String(PdfString::text(mark)));
+            if mark == "8" {
+                d.set(CROSS_KEY.to_vec(), Object::Bool(true));
+            }
         }
         let (ff, top_level, under) = self.populate_widget_kind(w, &mut d, &mut mk)?;
         if !mk.is_empty() {

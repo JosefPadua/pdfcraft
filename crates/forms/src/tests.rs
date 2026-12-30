@@ -1148,6 +1148,40 @@ fn an_edit_keeps_the_longest_part_that_fits_across_a_change_of_font() {
     assert_eq!(caret, 11);
 }
 
+/// The cross of a check box laid out for an XFA check button (`/PCXfaCross true`) runs from corner
+/// to corner of its box, inside the border; another check box's cross stays in the middle.
+#[test]
+fn an_xfa_check_buttons_cross_fills_its_box() {
+    let widget = |name: &str, extra: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T ({name}) /Rect [50 700 70 720] /P 3 0 R /MK << /CA (8) /BC [0 0 0] >> /BS << /W 1 /S /S >>{extra} >>"
+        )
+    };
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>".into(),
+        "<< /Fields [5 0 R 6 0 R] >>".into(),
+        widget("full", " /PCXfaCross true"),
+        widget("plain", ""),
+    ]);
+    // How far from the left edge the cross starts: the first `m` of the On state after its frame.
+    let mut start = |name: &str| {
+        redraw_field(&mut doc, name).unwrap();
+        let all = fields(&doc);
+        let wd = doc.get(field(&all, name).widgets[0].obj).as_dict().cloned().unwrap();
+        let n = doc.resolve(wd.get(b"AP").unwrap().as_dict().unwrap().get(b"N").unwrap()).as_dict().unwrap().clone();
+        let on = n.iter().find(|(k, _)| k.as_slice() != b"Off").map(|(_, o)| doc.resolve(o)).expect("an On appearance");
+        let Object::Stream(s) = &*on else { panic!("On is a stream") };
+        let content = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+        let ops: Vec<&str> = content.split_whitespace().collect();
+        let m = ops.iter().position(|o| *o == "m").expect("a cross");
+        ops[m - 2].parse::<f64>().unwrap()
+    };
+    let (full, plain) = (start("full"), start("plain"));
+    assert!(full >= 1.0 && full < plain / 2.0, "{full} {plain}");
+}
+
 /// A check box laid out for a round XFA check button (`/PCXfaRound true`) draws its background
 /// and border as a circle inside the widget, inset by half the border so the stroke stays in,
 /// or a disc when the border is as wide as the circle (an underline stays one); one without the
