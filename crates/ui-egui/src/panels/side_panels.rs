@@ -13,12 +13,14 @@ use craft::behavior::dock::{
     Action, Column, DockEdge, DockError, DockPlacement, Floating, Group, Layout, Node, PanelPlace, PanelState, Permissions, SplitSize, Target,
     Workspace, node_at,
 };
-use craft::behavior::{Axis, DockSide, IconId};
+use craft::behavior::{Axis, DockSide, IconId, Proposal};
 use craft::keymap::CommandRef;
+use craft::theme::ControlSize;
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, SizeLimits};
+use craft::ui::contract::{Bind, BodyCx, PlainData, Props as _, Show as _, ShowContainer as _, SizeLimits, Sizing};
 use craft::ui::docking::{
-    DockConfig, DockGrid, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, IconicSizes, PanelKey, PanelSpec, PanelSpecs,
+    DockConfig, DockGrid, DockGroup, DockPanels, DockSizes, GroupAt, HidePanels, IconicMode, IconicSizes, PanelKey, PanelSpec, PanelSpecs,
+    PanelTitle, Titles,
 };
 use craft::ui::menu::PanelRow;
 use craft::ui::patterns::dock::DockArea;
@@ -552,6 +554,8 @@ pub(crate) struct DockSpecs {
     /// The least widths the page area and each panel keep in the window ([`dock_room`]).
     page_min_width: f32,
     panel_min_width: f32,
+    /// The Tools panel's least width: never more than it opens at.
+    tools_min_width: f32,
     /// The widest a panel's column may draw when the open columns and the page's least width do not fit the window.
     /// The stored widths stay as they are, so the columns widen again with the window.
     fit_max_width: Vec<(&'static str, f32)>,
@@ -560,7 +564,7 @@ pub(crate) struct DockSpecs {
 impl DockSpecs {
     /// The width limits of a Tools or side panel.
     fn panel_limits(&self, panel: &PanelId) -> SizeLimits {
-        let min = egui::vec2(self.panel_min_width, 0.0);
+        let min = egui::vec2(if *panel == PanelId::Tools { self.tools_min_width } else { self.panel_min_width }, 0.0);
         match self.fit_max_width.iter().find(|(fitted, _)| *fitted == panel.name()) {
             Some((_, max)) => SizeLimits::new(egui::vec2(min.x.min(*max), 0.0), egui::vec2(*max, SizeLimits::BOUND)),
             None => SizeLimits::at_least(min),
@@ -598,6 +602,7 @@ impl DockSpecs {
             document_title: crate::i18n::t("Document").to_owned(),
             page_min_width: 0.0,
             panel_min_width: 0.0,
+            tools_min_width: 0.0,
             fit_max_width: Vec::new(),
         }
     }
@@ -699,17 +704,43 @@ fn fit_max_widths(app: &PdfCraftApp, ui: &Ui, specs: &DockSpecs, shown: &dyn Fn(
     (page_min_width, limits)
 }
 
+/// The width at which the fullest panel header, the Comments panel's three actions and Close, shows its controls side by
+/// side: a narrower one draws them over each other. A title with no room left beside them takes a line of its own.
+fn header_least_width(ui: &Ui) -> f32 {
+    let tokens = Arc::clone(&Env::of(ui).tokens);
+    let cache = egui::Id::unique("panel-header-least-width");
+    if let Some((of, width)) = ui.data(|data| data.get_temp::<(Arc<_>, f32)>(cache))
+        && Arc::ptr_eq(&of, &tokens)
+    {
+        return width;
+    }
+    let key = PanelKey::of(&PanelId::Comments);
+    let titles = Titles::from_content(vec![PanelTitle::new(key, side_label(RightPanel::Comments)).closable(true)]);
+    let width = DockGroup::new(PanelId::Comments, titles, key)
+        .centered_title()
+        .closable()
+        .sizing(Sizing::Content)
+        .extra(|ui, _| {
+            for icon in ["search", "funnel", "more"] {
+                IconButton::new(IconId::new(icon)).size(ControlSize::Sm).label(icon).show(ui);
+            }
+        })
+        .measure_in(ui, Proposal::Ideal, |_, _| ())
+        .x
+        .ceil();
+    ui.data_mut(|data| data.insert_temp(cache, (tokens, width)));
+    width
+}
+
 /// Reads the specs' inputs from the app, moving the specs' revision only when one changed.
 fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui, shown: &dyn Fn(&PanelId) -> bool) {
     let mut specs = DockSpecs::of(app);
     // Fit the panels before giving up any of the page's least width.
-    let room = dock_room(ui.available_width(), DockSizes::of_scope(ui).column);
+    let room = dock_room(ui.available_width(), DockSizes::of_scope(ui).column, header_least_width(ui));
     specs.page_min_width = room.page;
     specs.panel_min_width = room.panel;
+    specs.tools_min_width = room.panel.min(app.default_tools_width);
     (specs.page_min_width, specs.fit_max_width) = fit_max_widths(app, ui, &specs, shown);
-    if specs.fit_max_width.is_empty() {
-        specs.panel_min_width = 0.0;
-    }
     let layout = app.dock.layout();
     if let Some(PanelPlace::Node(path)) = layout.place(&PanelId::Toolbar)
         && let Some((_, parent)) = path.split_last()

@@ -5,8 +5,6 @@
 const PAGE_LEAST: f32 = 320.0;
 /// The page area's least width as a share of the window, which caps [`PAGE_LEAST`] in a narrow window.
 const PAGE_SHARE: f32 = 0.4;
-/// A panel's least width as a share of the theme's column width.
-const PANEL_OF_COLUMN: f32 = 0.4;
 /// A panel's least width as a share of the window. Two panels, the Tools panel and one side panel, take at most
 /// as much as the page area, which leaves a fifth of the window for the rails.
 const PANEL_SHARE: f32 = 0.2;
@@ -23,11 +21,11 @@ pub(super) struct DockRoom {
 }
 
 /// The least widths for a window `window` points wide whose theme gives a panel `column` points until the user
-/// resizes it. A size that is not a finite positive number counts as none.
-pub(super) fn dock_room(window: f32, column: f32) -> DockRoom {
-    let window = if window.is_finite() { window.max(0.0) } else { 0.0 };
-    let column = if column.is_finite() { column.max(0.0) } else { 0.0 };
-    DockRoom { page: PAGE_LEAST.min(window * PAGE_SHARE), panel: (column * PANEL_OF_COLUMN).min(window * PANEL_SHARE) }
+/// resizes it, and whose panels need `need` points to show their headers. A size that is not a finite positive number
+/// counts as none.
+pub(super) fn dock_room(window: f32, column: f32, need: f32) -> DockRoom {
+    let [window, column, need] = [window, column, need].map(|size| if size.is_finite() { size.max(0.0) } else { 0.0 });
+    DockRoom { page: PAGE_LEAST.min(window * PAGE_SHARE), panel: need.min(column).min(window * PANEL_SHARE) }
 }
 
 /// The widths of columns `(width, floor, hard floor)` fitted into `available` points, in the order given. Columns that
@@ -78,27 +76,28 @@ mod tests {
     use super::*;
 
     const COLUMN: f32 = 280.0;
+    const NEED: f32 = 190.0;
 
     #[test]
     fn a_wide_window_gives_the_page_its_full_least_width() {
-        let wide = dock_room(1600.0, COLUMN);
+        let wide = dock_room(1600.0, COLUMN, NEED);
         assert!(wide.page >= PAGE_LEAST);
-        assert_eq!(dock_room(3200.0, COLUMN), wide, "more room than that changes nothing");
+        assert_eq!(dock_room(3200.0, COLUMN, NEED), wide, "more room than that changes nothing");
     }
 
     #[test]
     fn the_page_and_two_panels_always_leave_room_for_the_rails() {
         for window in [0.0, 1.0, 120.0, 480.0, 560.0, 800.0, 1280.0, 5000.0] {
-            let room = dock_room(window, COLUMN);
+            let room = dock_room(window, COLUMN, NEED);
             assert!(room.page + 2.0 * room.panel <= window * 0.8 + 1e-3, "{window}: {room:?}");
         }
     }
 
     #[test]
     fn a_wider_window_never_asks_for_less() {
-        let mut last = dock_room(0.0, COLUMN);
+        let mut last = dock_room(0.0, COLUMN, NEED);
         for window in (0..400).map(|i| i as f32 * 5.0) {
-            let room = dock_room(window, COLUMN);
+            let room = dock_room(window, COLUMN, NEED);
             assert!(room.page >= last.page && room.panel >= last.panel, "{window}: {room:?} after {last:?}");
             last = room;
         }
@@ -106,18 +105,18 @@ mod tests {
 
     #[test]
     fn a_panel_never_needs_more_than_the_width_it_opens_at() {
-        assert!(dock_room(5000.0, COLUMN).panel < COLUMN);
-        assert!(dock_room(5000.0, 0.0).panel <= 0.0);
+        assert!(dock_room(5000.0, COLUMN, 2.0 * COLUMN).panel <= COLUMN);
+        assert!(dock_room(5000.0, 0.0, NEED).panel <= 0.0);
     }
 
     #[test]
     fn a_degenerate_window_asks_for_nothing_instead_of_a_negative_or_infinite_width() {
         for window in [-10.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0] {
             for column in [-1.0, f32::NAN, f32::INFINITY, COLUMN] {
-                let room = dock_room(window, column);
+                let room = dock_room(window, column, NEED);
                 assert!(room.page.is_finite() && room.page >= 0.0 && room.panel.is_finite() && room.panel >= 0.0, "{window} {column}: {room:?}");
             }
-            assert_eq!(dock_room(window, COLUMN), DockRoom { page: 0.0, panel: 0.0 });
+            assert_eq!(dock_room(window, COLUMN, NEED), DockRoom { page: 0.0, panel: 0.0 });
         }
     }
 

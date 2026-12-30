@@ -264,7 +264,7 @@ fn four_columns_leave_room_for_the_page_at_480_points() {
 }
 
 #[test]
-fn a_wide_window_keeps_the_saved_narrow_tools_width() {
+fn a_tools_panel_saved_too_narrow_opens_with_room_for_its_header() {
     use craft::behavior::Axis;
     use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
     use pdfcraft_ui_egui::side_panels::PanelId;
@@ -279,7 +279,9 @@ fn a_wide_window_keeps_the_saved_narrow_tools_width() {
     h.state_mut().dock = std::sync::Arc::new(serde_json::from_str(&saved).expect("restore the dock"));
     h.run_steps(8);
     let tools = h.get_by_role_and_label(Role::TabPanel, "All tools").rect();
-    assert!((tools.width() - width).abs() <= 1.0, "the Tools panel keeps its saved width of {width}: {tools:?}");
+    let [expand, close] = ["Expand all tools", "Close All tools"].map(|name| h.get_by_role_and_label(Role::Button, name).rect());
+    assert!(tools.contains_rect(expand) && tools.contains_rect(close), "the panel holds its buttons: {expand:?} {close:?} in {tools:?}");
+    assert!(!expand.intersects(close), "the buttons are drawn over each other: {expand:?} {close:?}");
 }
 
 #[test]

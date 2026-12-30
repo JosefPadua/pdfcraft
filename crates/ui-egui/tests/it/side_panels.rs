@@ -285,3 +285,26 @@ fn a_planned_tool_groups_banner_names_the_coming_soon_chip() {
     let label = banner.accesskit_node().label().unwrap_or_default();
     assert_eq!(label, "Items marked Coming soon are not available yet.", "no Ready marker and no milestone wording");
 }
+
+#[test]
+fn a_panel_dragged_as_narrow_as_it_goes_keeps_its_header_buttons_apart() {
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "panel", "comments").unwrap());
+    let panel = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::TabPanel, "Comments").rect();
+    let before = panel(&h);
+    let edge = before.left_center() - egui::vec2(1.0, 0.0);
+    h.hover_at(edge);
+    h.run_steps(1);
+    h.drag_at(edge);
+    h.run_steps(1);
+    for i in 1..=10 {
+        h.hover_at(edge + egui::vec2(before.width() * i as f32 / 10.0, 0.0));
+        h.run_steps(1);
+    }
+    h.drop_at(edge + egui::vec2(before.width(), 0.0));
+    h.run_steps(3);
+    let after = panel(&h);
+    assert!(after.width() < before.width() - 20.0, "the drag narrows the panel: {before:?} -> {after:?}");
+    let buttons = ["Search comments", "Filter comments", "More options", "Close Comments"].map(|name| h.get_by_label(name).rect());
+    assert!(buttons.windows(2).all(|pair| pair[0].right() <= pair[1].left()), "the buttons are drawn over each other: {buttons:?}");
+    assert!(buttons.iter().all(|button| after.contains_rect(*button)), "the buttons leave the panel: {buttons:?} in {after:?}");
+}

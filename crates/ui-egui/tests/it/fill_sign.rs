@@ -1175,6 +1175,9 @@ fn the_add_signature_label_gets_its_own_line_in_a_narrow_panel() {
     h.state_mut().set_left_open(true);
     h.run_steps(3);
     let inline = h.get_by_label("Add signature").rect();
+    // A panel's least width follows the window, so only a small window lets the panel be narrower than the label.
+    h.set_size(egui::vec2(4.0 * inline.width(), 800.0));
+    h.run_steps(3);
     // With the panel insets, this leaves less room than the icon and text need side by side.
     Arc::make_mut(&mut h.state_mut().dock).apply(Action::resize_column(PanelId::Tools, inline.width()), false, |_| Permissions::ALL).unwrap();
     h.run_steps(4);
