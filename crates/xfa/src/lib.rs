@@ -9,6 +9,7 @@
 
 pub mod data;
 pub mod fixtures;
+pub mod form_fonts;
 pub mod image;
 pub mod layout;
 pub mod linked_images;
@@ -174,6 +175,7 @@ pub fn render_into(doc: &mut Document) -> Result<Report, XfaError> {
     }
     let (mut tpl, mut parse_warnings) = parse(&packets.xdp)?;
     parse_warnings.extend(linked_images::resolve(&mut tpl, doc));
+    form_fonts::resolve(&mut tpl, doc);
     let ov = overrides(doc);
     let data = with_kept_apart(&tpl, parse_datasets(&packets.xdp), &ov);
     let laid = apply_overrides(&tpl, &ov);
@@ -197,6 +199,9 @@ mod break_tests;
 
 #[cfg(test)]
 mod bind_tests;
+
+#[cfg(test)]
+mod form_font_tests;
 
 #[cfg(test)]
 mod repeat_tests;

@@ -143,14 +143,31 @@ pub fn validate(bytes: &[u8]) -> Result<(), String> {
 /// installed font. Keeping the full program also lets subsequent edits add other glyphs.
 pub fn embed(doc: &mut Document, fonts: &mut Dict, bytes: &[u8], family: &str) -> Result<String, String> {
     validate(bytes)?;
+    let mappings = unicode_mappings(bytes)?;
+    embed_mapping(doc, fonts, bytes, family, &mappings)
+}
+
+/// Every character the program's cmap has a glyph for, with that glyph.
+pub(crate) fn unicode_mappings(bytes: &[u8]) -> Result<Vec<(String, skrifa::GlyphId)>, String> {
     let font = FontRef::new(bytes).map_err(|e| e.to_string())?;
-    let mappings: Vec<_> = font
+    Ok(font
         .charmap()
         .mappings()
         .filter(|(_, gid)| gid.to_u32() > 0)
         .filter_map(|(cp, gid)| char::from_u32(cp).map(|c| (c.to_string(), gid)))
-        .collect();
-    embed_mapping(doc, fonts, bytes, family, &mappings)
+        .collect())
+}
+
+/// How the resource names of the fonts written here start.
+pub(crate) const RESOURCE_PREFIX: &str = "PCFull";
+
+/// `family` as a `/BaseFont` name.
+pub(crate) fn font_name(family: &str) -> Result<String, String> {
+    let name = family.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>();
+    if name.is_empty() || name.len() > 128 {
+        return Err("the font family name is invalid".into());
+    }
+    Ok(name)
 }
 
 /// Explicit glyph mapping for shaped text. A CID can represent a contextual glyph or a
@@ -159,6 +176,31 @@ pub fn embed_mapping(
     doc: &mut Document,
     fonts: &mut Dict,
     bytes: &[u8],
+    family: &str,
+    mappings: &[(String, skrifa::GlyphId)],
+) -> Result<String, String> {
+    embed_over(doc, fonts, bytes, None, family, mappings)
+}
+
+/// [`embed_mapping`] over a program the document already embeds: `program` refers to the stream
+/// `bytes` were read from, and no copy of it is written.
+pub(crate) fn embed_existing(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    bytes: &[u8],
+    program: &Object,
+    family: &str,
+    mappings: &[(String, skrifa::GlyphId)],
+) -> Result<String, String> {
+    embed_over(doc, fonts, bytes, Some(program), family, mappings)
+}
+
+/// The font over `bytes`, which the document already holds as `program`, if given.
+fn embed_over(
+    doc: &mut Document,
+    fonts: &mut Dict,
+    bytes: &[u8],
+    program: Option<&Object>,
     family: &str,
     mappings: &[(String, skrifa::GlyphId)],
 ) -> Result<String, String> {
@@ -193,19 +235,16 @@ pub fn embed_mapping(
     }
     let cid_encoding = build_cid_encoding_cmap(&cid_mappings);
     let cmap = build_to_unicode_cmap(&cid_mappings);
-    let name = family.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect::<String>();
-    if name.is_empty() || name.len() > 128 {
-        return Err("the font family name is invalid".into());
-    }
+    let name = font_name(family)?;
     let glyph_map = if cff { cid_encoding.as_bytes() } else { gids.as_slice() };
     let mut programs = ProgramMatch::new(bytes);
-    if let Some(resource) = same_resource(doc, fonts, &name, &mut programs, glyph_map, cmap.as_bytes()) {
+    if let Some(resource) = same_resource(doc, fonts, &name, program, &mut programs, glyph_map, cmap.as_bytes()) {
         return Ok(resource);
     }
     let bounds = m.bounds.ok_or("font has no outline bounds")?;
     // Reuse the program another resource of this page already has, else one registered on another
     // page; source subset programs stay untouched.
-    let program = existing_program(doc, fonts, &mut programs).unwrap_or_else(|| font_program_stream(doc, bytes, cff));
+    let program = program.cloned().or_else(|| existing_program(doc, fonts, &mut programs)).unwrap_or_else(|| font_program_stream(doc, bytes, cff));
     let descriptor = build_font_descriptor(&FontDescriptorSpec {
         font_name: &name,
         family,
@@ -222,10 +261,10 @@ pub fn embed_mapping(
     let descendant = Object::Ref(doc.add(Object::Dict(cid)));
     let top = build_type0_font_dict(doc, &name, descendant, cff.then(|| cid_encoding.into_bytes()), cmap.into_bytes());
     let mut index = 0usize;
-    while fonts.contains(format!("PCFull{index}").as_bytes()) {
+    while fonts.contains(format!("{RESOURCE_PREFIX}{index}").as_bytes()) {
         index = index.saturating_add(1);
     }
-    let resource = format!("PCFull{index}");
+    let resource = format!("{RESOURCE_PREFIX}{index}");
     fonts.set(resource.as_bytes().to_vec(), Object::Ref(doc.add(Object::Dict(top))));
     Ok(resource)
 }
@@ -301,7 +340,7 @@ struct Written {
 
 /// The `PCFull` resources in `fonts`, in order.
 fn written<'a>(doc: &'a Document, fonts: &'a Dict) -> impl Iterator<Item = Written> + 'a {
-    fonts.iter().filter(|(key, _)| key.starts_with(b"PCFull")).take(256).filter_map(move |(key, value)| {
+    fonts.iter().filter(|(key, _)| key.starts_with(RESOURCE_PREFIX.as_bytes())).take(256).filter_map(move |(key, value)| {
         let top = doc.dict(value)?;
         let cid = doc.dict(doc.resolve(top.get(b"DescendantFonts")?).as_array()?.first()?)?;
         let descriptor = doc.dict(cid.get(b"FontDescriptor")?)?;
@@ -311,15 +350,24 @@ fn written<'a>(doc: &'a Document, fonts: &'a Dict) -> impl Iterator<Item = Writt
 }
 
 /// A resource in `fonts` that already is this embedding: the same font name, program, glyph map
-/// and Unicode map. Editing the same text again reuses it instead of adding another copy.
-fn same_resource(doc: &Document, fonts: &Dict, name: &str, programs: &mut ProgramMatch, glyph_map: &[u8], unicode: &[u8]) -> Option<String> {
+/// and Unicode map. Editing the same text again reuses it instead of adding another copy. The
+/// program is the one `program` refers to, else one that `programs` recognises.
+fn same_resource(
+    doc: &Document,
+    fonts: &Dict,
+    name: &str,
+    program: Option<&Object>,
+    programs: &mut ProgramMatch,
+    glyph_map: &[u8],
+    unicode: &[u8],
+) -> Option<String> {
     written(doc, fonts)
         .find(|w| {
             let glyphs = w.cid.get(b"CIDToGIDMap").or_else(|| w.top.get(b"Encoding"));
             w.top.name(b"BaseFont") == Some(name.as_bytes())
                 && stream_is(doc, w.top.get(b"ToUnicode"), unicode)
                 && stream_is(doc, glyphs, glyph_map)
-                && programs.written(doc, w)
+                && program.map_or_else(|| programs.written(doc, w), |p| w.program == *p)
         })
         .map(|w| w.resource)
 }

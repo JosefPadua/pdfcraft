@@ -1038,6 +1038,7 @@ pub fn template_of(doc: &Document) -> Result<Template, XfaError> {
     }
     let (mut tpl, _) = crate::parse(&packets.xdp)?;
     crate::linked_images::resolve(&mut tpl, doc);
+    crate::form_fonts::resolve(&mut tpl, doc);
     Ok(tpl)
 }
 

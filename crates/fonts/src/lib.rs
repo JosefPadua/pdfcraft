@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod cjk_scripts;
 mod craft;
+mod document_font;
 pub mod embedding;
 pub mod fallback;
 pub mod pdf;
@@ -26,6 +27,7 @@ pub use craft::{
 pub use craft_pdf::fonts::{
     Std14, Std14Match, UnicodeCMap, encodings, first_non_win_ansi, fits_win_ansi, win_ansi, win_ansi_byte, win_ansi_char, win_ansi_encodable,
 };
+pub use document_font::{DocumentFont, is_written_composite};
 pub use plan::{MAX_PLAN_GLYPHS, MAX_TYPE3_GLYPHS, PlannedType3, TextPlan};
 pub use script::{
     GlyphError, GlyphOutline, INTER_REGULAR, MAX_SIGNATURE_CHARS, ScriptOutline, craft_glyph, face_has, japanese_glyph, japanese_glyph_from,

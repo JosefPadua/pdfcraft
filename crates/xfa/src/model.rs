@@ -2,6 +2,8 @@
 //! "Template Specification"). Every measurement is in points, every position is top-left
 //! based, as in XFA itself.
 
+use crate::form_fonts::FormFonts;
+
 /// Whether an object is shown and whether it takes space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Presence {
@@ -1021,6 +1023,10 @@ pub struct Template {
     /// How many instances scripts left of each [`Subform::switched`] section that binds to no data
     /// node, by its SOM path without its own index ([`crate::Overrides::counts`]). Set for a layout.
     pub counts: std::collections::BTreeMap<String, usize>,
+    /// The typefaces its fonts name.
+    pub typefaces: std::collections::BTreeSet<String>,
+    /// Those the document embeds. Set for a template read from one ([`crate::form_fonts`]).
+    pub fonts: FormFonts,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }

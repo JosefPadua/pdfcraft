@@ -1529,6 +1529,8 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         explicit_binds: false,
         described_paths: Default::default(),
         counts: Default::default(),
+        typefaces: template.descendants().filter(|n| n.tag_name().name() == "font").filter_map(|n| parse_font(Some(n)).typeface).collect(),
+        fonts: Default::default(),
         cache: Default::default(),
     };
     crate::model::mark_switched(&mut tpl);
