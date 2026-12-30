@@ -185,11 +185,26 @@ fn content_row(d: &PrintDraft) -> Param {
     choice("content", lbl(tl!("Comments & Forms")), opts, id_of(&CONTENT, d.content))
 }
 
+/// A paper's name in the list with its size beside it, unless the name itself gives the size.
+fn paper_label(name: &str, (width, height): (f64, f64), units: Unit) -> String {
+    if names_a_size(name) { tl!(name).to_owned() } else { format!("{} ({})", tl!(name), units.size(width, height)) }
+}
+
+/// Whether a paper's name gives its sides, as "F4 (210 x 330 mm)" and a driver's `Letter 8.5" x 11"` do: a number on
+/// each side of a times sign.
+fn names_a_size(name: &str) -> bool {
+    name.match_indices(['x', 'X', '×']).any(|(at, sign)| {
+        let before = name.get(..at).unwrap_or_default().trim_end_matches([' ', '"', '\'']);
+        let after = name.get(at + sign.len()..).unwrap_or_default().trim_start();
+        before.ends_with(|c: char| c.is_ascii_digit()) && after.starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
 fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers: bool) -> PrintSection {
     let detecting = d.papers_loading();
     // Each paper is keyed by its name, which no two papers share: a list that changes under the
     // dialog (a printer's own sizes arriving) leaves a pick on the paper it named.
-    let mut papers: Vec<(String, Label)> = d.papers.iter().map(|(name, _)| (name.clone(), lbl(tl!(name)))).collect();
+    let mut papers: Vec<(String, Label)> = d.papers.iter().map(|(name, size)| (name.clone(), lbl(paper_label(name, *size, units)))).collect();
     // The line between the standard sizes and the custom ones falls before the first custom size.
     let mut separator = papers.len();
     papers.extend(d.custom_papers.iter().map(|p| (p.name.clone(), lbl(format!("{} ({})", p.name, units.size(p.width, p.height))))));
@@ -686,6 +701,33 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
                     d.driver_choices.remove(&o.key);
                 }
                 None => {}
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "A4" says nothing about how big the sheet is; "F4 (210 x 330 mm)" already does, and a size said twice, in two
+    /// units, would only be longer.
+    #[test]
+    fn each_paper_in_the_list_gives_its_size_once() {
+        let mut d = PrintDraft::default();
+        let size = (595.28, 841.89);
+        d.papers.push(("Letter 8.5\" x 11\"".into(), size));
+        d.papers.push(("A4 (Borderless)".into(), size));
+        for units in Unit::ALL {
+            let section = paper_section(&d, &[], units, false);
+            let paper = section.params.iter().find(|p| p.key == "paper").unwrap();
+            let ParamKind::Choice { options, .. } = &paper.kind else { panic!("the papers are a list") };
+            let label = |name: &str| options.iter().find(|(id, _)| id == name).unwrap().1.as_str().to_owned();
+            for name in ["A4", "A4 (Borderless)"] {
+                assert_eq!(label(name).matches(&units.size(size.0, size.1)).count(), 1, "{}", label(name));
+            }
+            for name in ["F4 (210 x 330 mm)", "Letter 8.5\" x 11\""] {
+                assert_eq!(label(name), name);
             }
         }
     }
