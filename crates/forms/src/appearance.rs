@@ -303,7 +303,8 @@ pub fn parse_da(da: &str) -> Da {
 #[derive(Clone, Debug, PartialEq)]
 enum FontText {
     WinAnsi,
-    /// A reused simple font's encoding, including indirect dictionaries and Differences.
+    /// A reused simple font's encoding, including indirect dictionaries and Differences, or that of
+    /// a composite font PdfCraft wrote.
     Simple(Box<Metrics>),
     /// A composite font with a predefined Unicode CMap.
     Unicode(UnicodeCMap),
@@ -372,7 +373,9 @@ fn dr_font(doc: &Document, name: &str) -> Option<(Object, FontText)> {
         Some(b"Type1" | b"TrueType" | b"MMType1") => {}
         // Japanese, Chinese and Korean forms: a CID font addressed by Unicode (a non-embedded
         // `/HeiseiMin-W3` with `/UniJIS-UCS2-H`, say). Embedded CMap streams and Identity-H need
-        // the font's own mapping, so those still fall back to Helvetica.
+        // the font's own mapping, so those still fall back to Helvetica, but for a font PdfCraft
+        // wrote over an embedded program (an XFA form's own), whose maps go both ways.
+        Some(b"Type0") if pdfcraft_fonts::is_written_composite(doc, name, fd) => {}
         Some(b"Type0") => return Some((entry, FontText::Unicode(UnicodeCMap::from_name(fd.name(b"Encoding")?)?))),
         _ => return None,
     }
