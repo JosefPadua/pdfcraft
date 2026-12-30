@@ -11128,6 +11128,7 @@ fn xfa_values_an_earlier_version_misplaced_are_shown_and_moved() {
 fn xfa_groups_an_earlier_version_added_are_taken_out_of_the_data() {
     let xdp = r#"<?xml version="1.0" encoding="UTF-8"?><xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
 <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<event activity="initialize"><script contentType="application/x-javascript">1;</script></event>
 <subform name="company" layout="tb"><bind match="dataRef" ref="$.company"/><subform name="id_part" layout="tb"><field name="number" w="2in" h="0.3in"><bind match="dataRef" ref="$.number"/><ui><textEdit/></ui></field></subform></subform>
 </subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data><dd:dataDescription xmlns:dd="http://ns.adobe.com/data-description/" dd:name="form"><form><company><number/></company></form></dd:dataDescription></xfa:datasets></xdp:xdp>"#;
     let mut s = Session::new().with_clock(|| 1_700_000_000);
