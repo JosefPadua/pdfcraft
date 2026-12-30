@@ -203,6 +203,14 @@ fn required_flag(w: &Widget) -> i64 {
     if w.required && !matches!(w.kind, WidgetKind::Radio { .. } | WidgetKind::Button { .. }) { 1 << 1 } else { 0 }
 }
 
+/// The text field flags (ISO 32000-2 Table 228) of text widget `w`.
+fn text_flags(w: &Widget) -> i64 {
+    let flag = |on: bool, bit: i64| if on { 1 << (bit - 1) } else { 0 };
+    // Multiline, Password, DoNotScroll (the field takes no more than it shows) and Comb (it is as
+    // many cells as its MaxLen).
+    flag(w.multiline, 13) | flag(w.kind == WidgetKind::Password, 14) | flag(w.no_scroll, 24) | flag(w.comb.is_some(), 25)
+}
+
 /// The fields [`existing_fields`] still has to look at: each with its parent's full name,
 /// whether it inherits a signature type, and its depth.
 #[derive(Default)]
@@ -330,20 +338,7 @@ impl Emitter<'_> {
         match &w.kind {
             WidgetKind::Text | WidgetKind::Date(_) | WidgetKind::Time(_) | WidgetKind::Password => {
                 d.set(b"FT".to_vec(), Object::name("Tx"));
-                if w.multiline {
-                    ff |= 1 << 12;
-                }
-                if w.kind == WidgetKind::Password {
-                    ff |= 1 << 13;
-                }
-                // DoNotScroll (ISO 32000-2 Table 228): the field takes no more than it shows.
-                if w.no_scroll {
-                    ff |= 1 << 23;
-                }
-                // Comb (Table 228): the field is as many cells as its MaxLen.
-                if w.comb.is_some() {
-                    ff |= 1 << 24;
-                }
+                ff |= text_flags(w);
                 if let Some(m) = w.comb.or(w.max_chars) {
                     d.set(b"MaxLen".to_vec(), Object::Int(m.min(100_000) as i64));
                 }
@@ -784,6 +779,22 @@ impl Emitter<'_> {
         }
     }
 
+    /// The form's own text, set in the standard fonts with what they lack shaped from the Thai and
+    /// Inter faces: what none draws is shown as `?` and reported once (the layout goes on), never
+    /// silently.
+    fn warn_undrawable(&mut self, s: &Span, pieces: Option<&Vec<Piece>>) {
+        const PREFIX: &str = "some of the form's text has characters the standard fonts can't draw";
+        if let Some(c) = undrawable(s, pieces)
+            && !self.warnings.iter().any(|w| w.starts_with(PREFIX))
+        {
+            self.warnings.push(format!(
+                "{PREFIX} (the first is \"{}\" (U+{:04X})); they are shown as ? until PdfCraft can embed fonts for them",
+                c.escape_debug(),
+                u32::from(c)
+            ));
+        }
+    }
+
     /// Write one laid-out page under `pages_ref`: its fills, lines, text and pictures in a
     /// content stream, the fonts and images it uses as resources, and its widgets and the links
     /// in its text as annotations. Returns the page object.
@@ -879,23 +890,11 @@ impl Emitter<'_> {
                     );
                 }
                 Item::Text(s) => {
-                    // The form's own text, set in the standard fonts with what they lack shaped
-                    // from the Thai and Inter faces: what none draws is shown as `?` and reported
-                    // once (the layout goes on), never silently.
                     let pieces = pieces_of.get(&i);
-                    // Or in the form's own font, which has every character of the span.
+                    // The form's own font has every character of a span set in it.
                     let own = self.own_font(&s.face).and_then(|name| Some((name, s.face.own_font()?.encode(&s.text)?)));
-                    if own.is_none()
-                        && let Some(c) = undrawable(s, pieces)
-                    {
-                        const PREFIX: &str = "some of the form's text has characters the standard fonts can't draw";
-                        if !self.warnings.iter().any(|w| w.starts_with(PREFIX)) {
-                            self.warnings.push(format!(
-                                "{PREFIX} (the first is \"{}\" (U+{:04X})); they are shown as ? until PdfCraft can embed fonts for them",
-                                c.escape_debug(),
-                                u32::from(c)
-                            ));
-                        }
+                    if own.is_none() {
+                        self.warn_undrawable(s, pieces);
                     }
                     if let Some((name, codes)) = own {
                         write_line(&mut content, s, &name, &codes, h);
