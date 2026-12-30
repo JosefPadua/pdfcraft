@@ -565,6 +565,35 @@ fn file_menu_and_print_accept_clicks_on_an_offset_portrait_display() {
     assert_eq!(pdfcraft_model::pages(&doc).len(), 1);
 }
 
+/// In a narrow window with long captions, the paper buttons go to a second line rather than being shortened.
+#[test]
+fn paper_buttons_keep_their_captions_whole_in_a_narrow_window() {
+    use pdfcraft_ui_egui::i18n::{Lang, tr};
+    fn collect(shape: &egui::Shape, whole: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) if !t.galley.elided => whole.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, whole)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().for_each(|inner| collect(&inner.shape, whole)),
+            _ => {}
+        }
+    }
+    if crate::support::skip_without_catalogs("paper_buttons_keep_their_captions_whole_in_a_narrow_window") {
+        return;
+    }
+    let mut h = harness();
+    h.set_option("language", "de").unwrap();
+    h.set_size(egui::vec2(1000.0, 700.0));
+    h.open();
+    h.settle();
+    let mut whole = Vec::new();
+    h.output().shapes.iter().for_each(|c| collect(&c.shape, &mut whole));
+    for caption in ["Custom…", "Page Setup…", "Match page at 100%"] {
+        let caption = tr(Lang::from_code("de").unwrap(), caption);
+        h.get_by_role_and_label(Role::Button, caption);
+        assert!(whole.iter().any(|text| *text == caption), "{caption} is painted whole");
+    }
+}
+
 #[test]
 fn print_dialog_lays_out_sheets_and_saves_a_pdf() {
     let mut h = harness();

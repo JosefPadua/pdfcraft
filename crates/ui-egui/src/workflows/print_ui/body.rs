@@ -111,7 +111,7 @@ fn unit_kind(unit: Unit) -> UnitKind {
 fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, Option<Label>)>) -> Param {
     Param::custom(key, label, move |ui, _, cx| {
         let mut last = None;
-        Row::new().show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
             for (id, text, enabled, tip) in &buttons {
                 let mut button = Button::new(text.clone()).enabled(*enabled).id_salt(*id);
                 if let Some(tip) = tip {
