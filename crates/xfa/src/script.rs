@@ -711,6 +711,25 @@ pub fn has_scripts(tpl: &Template) -> bool {
     any(&tpl.root.scripts) || walk(&tpl.root.children, 1) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk(&a.items, 1)))
 }
 
+/// Does the template declare a script for the event `activity` on any object? Forms without one are not laid out live to
+/// find that nothing runs.
+pub fn has_event(tpl: &Template, activity: &str) -> bool {
+    let any = |scripts: &[Script]| scripts.iter().any(|s| s.activity == activity && !s.text.trim().is_empty());
+    fn walk(nodes: &[Node], any: &impl Fn(&[Script]) -> bool, depth: usize) -> bool {
+        depth <= MAX_DEPTH
+            && nodes.iter().any(|n| match n {
+                Node::Subform(sf) => any(&sf.scripts) || walk(&sf.children, any, depth + 1),
+                Node::Area(a) => walk(&a.children, any, depth + 1),
+                Node::Field(f) => any(&f.scripts),
+                Node::ExclGroup(g) => any(&g.scripts) || g.fields.iter().any(|f| any(&f.scripts)),
+                Node::Draw(_) => false,
+            })
+    }
+    any(&tpl.root.scripts)
+        || walk(&tpl.root.children, &any, 1)
+        || tpl.root.page_set.iter().flat_map(|ps| &ps.areas).any(|area| walk(&area.items, &any, 1))
+}
+
 /// Does any field of the template (in the body, an exclusion group or a master page) have an
 /// `enter` or `exit` script? Forms without one have nothing to run when the focus moves.
 pub fn has_focus_scripts(tpl: &Template) -> bool {

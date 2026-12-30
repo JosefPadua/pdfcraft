@@ -11039,6 +11039,58 @@ if (this.rawValue == 1) this.parent._claim_part.addInstance(); else this.parent.
     assert!(first.value.iter().all(String::is_empty), "what was filled in there went with it: {:?}", first.value);
 }
 
+/// The scripts of a choice list are given the shown text of the entry picked, as `xfa.event.newText`, and its saved value as
+/// the field's value.
+#[test]
+fn xfa_choice_scripts_are_given_the_shown_text() {
+    let xdp = r#"<?xml version="1.0" encoding="UTF-8"?><xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="court" w="2in" h="0.3in"><event activity="change"><script contentType="application/x-javascript">seen.rawValue = xfa.event.newText + "/" + this.rawValue;</script></event><ui><choiceList/></ui><items><text>Court in Brno</text><text>Court in Prague</text></items><items save="1"><text>BR</text><text>PR</text></items></field>
+<field name="seen" w="4in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("court.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    s.apply(id, Edit::SetFieldValue { name: "court".into(), value: FieldValue::Choice(vec!["PR".into()]) }).unwrap();
+    let seen = s.get(id).unwrap().form.iter().find(|f| f.name == "seen").unwrap().value.concat();
+    assert_eq!(seen, "Court in Prague/PR");
+}
+
+/// The form's preSave scripts run before each save, as one step to undo, and what they change is saved. A script that fails
+/// is reported and stops neither the next nor the save; with JavaScript off none runs.
+#[test]
+fn xfa_pre_save_scripts_stamp_the_form() {
+    let xdp = r#"<?xml version="1.0" encoding="UTF-8"?><xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<event activity="preSave" ref="$host"><script contentType="application/x-javascript">no_such_thing();</script></event>
+<event activity="preSave" ref="$host"><script contentType="application/x-javascript">
+var doc = event.target, signature = doc.getField("form[0].signature[0]");
+if (signature.signatureValidate() &lt;= 0) stamp.rawValue = [signature.signatureValidate(), doc.getField("form[0].stamp[0]").signatureValidate(), doc.getField("form[0].none[0]")].join("|") + "saved";
+app.launchURL("https://example.com");
+</script></event>
+<field name="stamp" w="4in" h="0.3in"><ui><textEdit/></ui></field>
+<field name="signature" w="2in" h="0.5in"><ui><signature/></ui></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let stamp = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "stamp").unwrap().value.concat();
+    let will_save = crate::js::DocumentScriptEvent::WillSave;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("stamp.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let printed = s.run_document_actions(id, crate::js::DocumentScriptEvent::WillPrint);
+    assert!(printed.is_empty(), "{printed:?}");
+    assert_eq!(stamp(&s, id), "", "only a save runs them");
+    let out = s.run_document_actions(id, will_save);
+    assert!(out.errors.iter().any(|e| e.contains("no_such_thing")), "{out:?}");
+    assert!(out.requests.is_empty(), "a script nobody asked for opens no page: {out:?}");
+    assert_eq!(stamp(&s, id), "0|-1|saved");
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(stamp(&s, again), "0|-1|saved");
+    s.undo(id).unwrap();
+    assert_eq!(stamp(&s, id), "");
+    s.set_javascript(false);
+    assert!(s.run_document_actions(id, will_save).is_empty());
+    assert_eq!(stamp(&s, id), "");
+}
+
 /// Earlier versions wrote a field's value under the containers that bind to none, where nothing reads it. Opened, the form
 /// shows such a value and the section it is in, a value where the field binds wins over it, one that is only the
 /// template's default adds no section, and a value the user then clears doesn't come back.

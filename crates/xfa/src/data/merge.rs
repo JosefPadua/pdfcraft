@@ -1,4 +1,5 @@
 use super::build::{Build, CONFLICT, CONTROL, NewNodes, STRUCTURED, TOO_MANY, build_children, escape, fresh_datasets, skipped, xml_name};
+use super::describe::{Shape, described};
 use super::import::{ImportNode, serialize_nodes};
 use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
@@ -177,7 +178,10 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     }
     if let Some(data) = data {
         match op {
-            Op::Values(w) => merge_values(src, data, w, &mut edits, warnings),
+            Op::Values(w) => {
+                let shape = datasets.and_then(described);
+                merge_values(src, data, shape.as_ref(), w, &mut edits, warnings);
+            }
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
                 // with the prefix the packet binds to the data namespace.
@@ -309,17 +313,19 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
     Some(Edit { start: at, end: at, text })
 }
 
-/// The edits that put `wants` into the `data` element.
-fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
+/// The edits that put `wants` into the `data` element. New nodes go where `shape`, the form's data description, has them,
+/// else last.
+fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
     // Element children by local name, per element visited (built once each).
     let mut index: HashMap<crate::xml::NodeId, HashMap<String, Vec<crate::xml::NodeId>>> = HashMap::new();
     let tree = data.document();
     // Nodes to add, per existing element they go into.
-    let mut added: Vec<(crate::xml::NodeId, Build)> = Vec::new();
+    let mut added: Vec<(crate::xml::NodeId, Option<&Shape>, Build)> = Vec::new();
     let mut budget = NewNodes::new();
     for w in wants {
         let (escaped, dropped) = escape(&w.text);
         let mut node = data;
+        let mut listed = shape;
         let mut depth = 0;
         let mut have = 0;
         for (name, idx) in &w.path {
@@ -334,6 +340,7 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             match same.and_then(|v| v.get(*idx)).and_then(|id| tree.get_node(*id)) {
                 Some(next) => {
                     node = next;
+                    listed = listed.and_then(|s| s.child(name));
                     depth += 1;
                 }
                 None => {
@@ -413,14 +420,14 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             if let Some(first) = rest.first_mut() {
                 first.1 = first.1.saturating_sub(have);
             }
-            let pos = match added.iter().position(|(id, _)| *id == node.id()) {
+            let pos = match added.iter().position(|(id, ..)| *id == node.id()) {
                 Some(p) => p,
                 None => {
-                    added.push((node.id(), Build::default()));
+                    added.push((node.id(), listed, Build::default()));
                     added.len() - 1
                 }
             };
-            let built = added.get_mut(pos).and_then(|(_, b)| b.at(&rest, &mut budget));
+            let built = added.get_mut(pos).and_then(|(_, _, b)| b.at(&rest, &mut budget));
             match built {
                 Some(b) => b.text = w.text.clone(),
                 None => {
@@ -433,10 +440,26 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             skipped(warnings, CONTROL, &w.som);
         }
     }
-    for (id, build) in added {
+    for (id, listed, mut build) in added {
         let Some(node) = tree.get_node(id) else { continue };
         let mut inner = String::new();
-        build.write_children(&mut inner);
+        if let Some(shape) = listed.filter(|s| !s.children.is_empty()) {
+            build.complete(shape, &mut budget);
+            for (name, markup) in build.written() {
+                // Before the first node that comes after it; past the last, with what goes at the end.
+                let place = shape.position(name);
+                let after = node.children().find(|c| c.is_element() && shape.position(c.tag_name().name()) > place);
+                match after {
+                    Some(next) => edits.push(Edit { start: next.range().start, end: next.range().start, text: markup }),
+                    None => inner.push_str(&markup),
+                }
+            }
+            if inner.is_empty() {
+                continue;
+            }
+        } else {
+            build.write_children(&mut inner);
+        }
         match append_edit(src, node, &inner) {
             Some(e) => edits.push(e),
             None => warnings.push("Some XFA data nodes could not be added; their field values were not written".into()),

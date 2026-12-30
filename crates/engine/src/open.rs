@@ -162,6 +162,7 @@ impl Session {
             (Some(_), Ok(Ok(c))) => Some(AsOpened { cos: c.clone(), bytes: bytes.clone() }),
             _ => None,
         };
+        let laid_out_before = matches!((&info.xfa, &cos), (Some(_), Ok(Ok(c))) if pdfcraft_xfa::existing_layout(c).is_some());
         let (bytes, info, cos, xfa) = match (info.xfa, cos) {
             (Some(pdfcraft_render::Xfa::Dynamic), Ok(Ok(cos))) if pdfcraft_xfa::existing_layout(&cos).is_none() => {
                 let mut work = cos.clone();
@@ -242,7 +243,7 @@ impl Session {
                             relaid: false,
                             instances_removed: &mut Vec::new(),
                         };
-                        let changes = xfa::on_open(&mut work, &tpl, &mut run);
+                        let changes = xfa::on_open(&mut work, &tpl, laid_out_before, &mut run);
                         if run.ran_away {
                             ran_away = true;
                         }

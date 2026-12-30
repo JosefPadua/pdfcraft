@@ -1,3 +1,4 @@
+use super::describe::Shape;
 use super::values::{FieldDatum, Want, wanted, with_template};
 use super::{Document, HashMap, MAX_DEPTH, XFA_DATA_NS};
 
@@ -104,6 +105,54 @@ impl Build {
         out.push_str(&format!("<{}>", self.name));
         self.write_children(out);
         out.push_str(&format!("</{}>", self.name));
+    }
+
+    /// Put the nodes this one is to hold in the order the data description gives them, and add, empty, those it always
+    /// has: a new group is written whole, as a program that checks the data against the description expects it.
+    pub(super) fn complete(&mut self, shape: &Shape, budget: &mut NewNodes) {
+        for c in &mut self.children {
+            if let Some(s) = shape.child(&c.name) {
+                c.complete_new(s, budget, 0);
+            }
+        }
+        self.children.sort_by_key(|c| shape.position(&c.name));
+        // Positions by name no longer hold.
+        self.by_name.clear();
+    }
+
+    /// [`Self::complete`] for a node that is itself new.
+    fn complete_new(&mut self, shape: &Shape, budget: &mut NewNodes, depth: usize) {
+        // A node given text is a value, whatever the description says.
+        if depth > MAX_DEPTH || !self.text.is_empty() {
+            return;
+        }
+        for s in shape.children.iter().filter(|s| !s.optional) {
+            if self.children.iter().any(|c| c.name == s.name) {
+                continue;
+            }
+            if budget.nodes == 0 || budget.name_bytes < s.name.len() {
+                return;
+            }
+            budget.nodes -= 1;
+            budget.name_bytes -= s.name.len();
+            self.children.push(Build { name: s.name.clone(), ..Default::default() });
+        }
+        for c in &mut self.children {
+            if let Some(s) = shape.child(&c.name) {
+                c.complete_new(s, budget, depth + 1);
+            }
+        }
+        self.children.sort_by_key(|c| shape.position(&c.name));
+        self.by_name.clear();
+    }
+
+    /// The nodes this one is to hold, each by its name with its XML.
+    pub(super) fn written(&self) -> impl Iterator<Item = (&str, String)> {
+        self.children.iter().map(|c| {
+            let mut out = String::new();
+            c.write(&mut out);
+            (c.name.as_str(), out)
+        })
     }
 
     pub(super) fn write_children(&self, out: &mut String) {

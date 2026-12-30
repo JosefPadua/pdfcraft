@@ -21,6 +21,7 @@ use crate::packets::{Encoding, encode};
 
 mod build;
 mod dates;
+mod describe;
 mod import;
 mod merge;
 mod passwords;
@@ -30,6 +31,7 @@ mod values;
 mod write;
 
 use build::MAX_INDEX;
+pub(crate) use describe::{described_data, mark_undescribed};
 pub use build::build_data;
 #[cfg(test)]
 pub(crate) use dates::iso_to_data;
@@ -42,7 +44,7 @@ pub use passwords::{clear_password_values, has_password_values};
 #[cfg(test)]
 pub(crate) use path::{ADOPTED_LOOKS, DATA_PATHS};
 pub use path::{
-    Misplaced, SwitchedSection, binds_elsewhere, data_path, is_kept_apart, misplaced_values, parse_datasets, same_template_object, som_to_path,
+    Misplaced, SwitchedSection, binds_elsewhere, data_path, is_kept_apart, misplaced_values, values_by_name, parse_datasets, same_template_object, som_to_path,
     switched_section, with_kept_apart,
 };
 pub(crate) use path::{

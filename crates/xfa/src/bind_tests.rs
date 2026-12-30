@@ -802,9 +802,9 @@ fn a_section_scripts_add_is_shown_once_the_data_or_a_script_has_it() {
     assert_eq!(switched_fields("<address_title>X</address_title>", &[("form[0].address", 0)]), ["kind", "extra_title"]);
 }
 
-/// Only a field that binds to nothing and has the name of a node a section binds to is kept apart from the data.
+/// A field that binds to nothing is kept apart from the data, whether or not something binds to a node of its name.
 #[test]
-fn a_field_named_like_a_sections_node_is_kept_apart_from_the_data() {
+fn a_field_that_binds_to_nothing_is_kept_apart_from_the_data() {
     let check = |name: &str| format!(r#"<field name="{name}" {TEXT}<bind match="none"/></field>"#);
     let body = format!(
         r#"{}{}<subform name="claim_part" layout="tb"><occur min="0"/><bind match="dataRef" ref="$.claim"/><field name="amount" {TEXT}</field></subform>"#,
@@ -814,12 +814,120 @@ fn a_field_named_like_a_sections_node_is_kept_apart_from_the_data() {
     let (tpl, _) = crate::parse(&xdp(&body, "")).unwrap();
     let path = |som: &str| crate::data_path(&tpl, som);
     assert!(crate::is_kept_apart(&path("form[0].claim[0]")));
-    assert!(!crate::is_kept_apart(&path("form[0].other[0]")));
+    assert!(crate::is_kept_apart(&path("form[0].other[0]")));
     assert_eq!(path("form[0].claim_part[0].amount[0]"), [("form".to_string(), 0), ("claim".to_string(), 0), ("amount".to_string(), 0)]);
     let ov = crate::Overrides { values: [("form[0].claim[0]".to_string(), "1".to_string())].into(), ..Default::default() };
     let data = crate::with_kept_apart(&tpl, None, &ov).unwrap();
     assert_eq!(data.value_at(&path("form[0].claim[0]")).as_deref(), Some("1"));
     assert_eq!(data.value_at(&path("form[0].claim_part[0]")), None, "the section's own node is not there");
+}
+
+/// Two objects kept apart are told apart by the containers they are in, exclusion groups among them, and one in a row goes
+/// with its row.
+#[test]
+fn objects_kept_apart_do_not_share_a_value() {
+    let holder = |name: &str| {
+        format!(
+            r#"<subform name="{name}"><bind match="none"/><field name="note" {TEXT}<bind match="none"/></field><exclGroup name="pick"><bind match="none"/><field name="a" w="1in" h="0.2in"><ui><checkButton/></ui><items><text>1</text></items></field></exclGroup></subform>"#
+        )
+    };
+    let body = format!(
+        r#"{}{}<subform name="row"><occur min="2" max="-1"/><field name="note" {TEXT}<bind match="none"/></field></subform>"#,
+        holder("left"),
+        holder("right")
+    );
+    let (tpl, _) = crate::parse(&xdp(&body, "")).unwrap();
+    let paths = ["left[0].note[0]", "right[0].note[0]", "left[0].pick[0]", "right[0].pick[0]", "row[0].note[0]", "row[1].note[0]"]
+        .map(|som| crate::data_path(&tpl, &format!("form[0].{som}")));
+    assert!(paths.iter().all(|p| crate::is_kept_apart(p)), "{paths:?}");
+    assert_eq!(paths.iter().collect::<std::collections::HashSet<_>>().len(), paths.len(), "{paths:?}");
+    assert_eq!(paths[5][..2], [("form".to_string(), 0), ("row".to_string(), 1)]);
+}
+
+/// The reference of a field on a page area starts from the record: the page area is no node of the data.
+#[test]
+fn a_page_areas_reference_starts_from_the_record() {
+    let page = format!(
+        r#"<pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/><subform name="foot"><bind match="dataRef" ref="$.meta"/><field name="version" {TEXT}<bind match="dataRef" ref="$.release"/></field></subform><field name="plain" {TEXT}</field></pageArea></pageSet>"#
+    );
+    let xml = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">{page}<field name="a" {TEXT}</field></subform></template></xdp:xdp>"#
+    );
+    let (tpl, _) = crate::parse(&xml).unwrap();
+    let path = |som: &str| crate::data_path(&tpl, som).iter().map(|(n, i)| format!("{n}[{i}]")).collect::<Vec<_>>().join(".");
+    assert_eq!(path("front[0].foot[0].version[0]"), "form[0].meta[0].release[0]");
+    assert_eq!(path("front[0].plain[0]"), "front[0].plain[0]", "a field without a reference stays under its page area");
+}
+
+/// A form with a data description, for the tests below: `company_id` is no node of its data, `sent` may be left out.
+fn described(data: &str) -> String {
+    let body = format!(
+        r#"<subform name="party"><bind match="dataRef" ref="$.party"/><subform name="company_id"><field name="number" {TEXT}<bind match="dataRef" ref="$.number"/></field></subform><field name="city" {TEXT}</field></subform><subform name="unlisted"><field name="x" {TEXT}</field></subform>"#
+    );
+    let description = r#"<dd:dataDescription xmlns:dd="http://ns.adobe.com/data-description/" dd:name="form"><form><version/><party><name/><dd:group dd:model="choice"><person/><company/></dd:group><city/><number/><sent dd:minOccur="0"/></party><end/></form></dd:dataDescription>"#;
+    let datasets = format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>{data}</xfa:data>{description}</xfa:datasets>"#);
+    let xml = xdp(&body, "");
+    format!("{}{datasets}</xdp:xdp>", &xml[..xml.find("<xfa:datasets").unwrap()])
+}
+
+/// A subform the form's data description doesn't list, around data it does, is no node of the data. One around nothing it
+/// lists keeps its own.
+#[test]
+fn a_subform_the_data_description_leaves_out_is_no_node_of_the_data() {
+    let (tpl, _) = crate::parse(&described("<form/>")).unwrap();
+    let path = |som: &str| crate::data_path(&tpl, som).iter().map(|(n, i)| format!("{n}[{i}]")).collect::<Vec<_>>().join(".");
+    assert_eq!(path("form[0].party[0].company_id[0].number[0]"), "form[0].party[0].number[0]");
+    assert_eq!(path("form[0].party[0].city[0]"), "form[0].party[0].city[0]");
+    assert_eq!(path("form[0].unlisted[0].x[0]"), "form[0].unlisted[0].x[0]");
+    // PdfCraft wrote the number under the subform's name before: it is found there, unless the data has one in its place.
+    let old = r#"<form><party><company_id><number>123</number></company_id></party></form>"#;
+    let both = r#"<form><party><company_id><number>123</number></company_id><number>456</number></party></form>"#;
+    for (data, found) in [(old, Some("123")), (both, None)] {
+        let xml = described(data);
+        let (tpl, _) = crate::parse(&xml).unwrap();
+        let data = crate::parse_datasets(&xml).unwrap();
+        let moved = crate::values_by_name(&tpl, &data, false);
+        assert_eq!(moved.first().map(|m| m.text.as_str()), found, "{moved:?}");
+    }
+}
+
+/// New nodes are written in the order the data description gives, with those a new group always has.
+#[test]
+fn new_data_follows_the_data_description() {
+    let write = |data: &str, wants: &[(&[&str], &str)]| {
+        let mut doc = pdfcraft_cos::Document::open(crate::fixtures::shell(&described(data)).into()).unwrap();
+        let ops: Vec<crate::DataOp> = wants
+            .iter()
+            .map(|(path, text)| crate::DataOp::Value { path: path.iter().map(|n| (n.to_string(), 0)).collect(), text: text.to_string() })
+            .collect();
+        crate::write_data_ops(&mut doc, &ops, None).unwrap();
+        let xdp = crate::read_packets(&doc).unwrap().unwrap().xdp;
+        let from = xdp.find("<xfa:data>").unwrap() + "<xfa:data>".len();
+        xdp[from..xdp.find("</xfa:data>").unwrap()].to_string()
+    };
+    let number: (&[&str], &str) = (&["form", "party", "number"], "123");
+    let version: (&[&str], &str) = (&["form", "version"], "1.0");
+    assert_eq!(
+        write("<form><end>z</end></form>", &[number, version]),
+        "<form><version>1.0</version><party><name></name><city></city><number>123</number></party><end>z</end></form>",
+        "neither the choice nor what may be left out is added"
+    );
+    assert_eq!(write("<form><party><number>1</number></party></form>", &[(&["form", "party", "city"], "Brno")]), "<form><party><city>Brno</city><number>1</number></party></form>");
+}
+
+/// A list as long as a country's towns keeps them all, the saved values with them.
+#[test]
+fn a_choice_list_of_several_thousand_items_is_kept_whole() {
+    let items = |save: &str, p: &str| format!("<items{save}>{}</items>", (0..5341).map(|i| format!("<text>{p}{i}</text>")).collect::<String>());
+    let body = format!(
+        r#"<field name="town" w="2in" h="0.3in"><ui><choiceList/></ui>{}{}</field>"#,
+        items("", "Town "),
+        items(r#" save="1""#, "t")
+    );
+    let (tpl, warnings) = crate::parse(&xdp(&body, "")).unwrap();
+    let Some(crate::model::Node::Field(f)) = tpl.root.children.first() else { panic!("no field") };
+    assert_eq!((f.items.len(), f.item_values.len()), (5341, 5341), "{warnings:?}");
+    assert_eq!((f.items[5340].as_str(), f.item_values[5340].as_str()), ("Town 5340", "t5340"));
 }
 
 /// What is kept by SOM path follows the removal of an instance before it.

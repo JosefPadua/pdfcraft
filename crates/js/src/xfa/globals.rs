@@ -203,6 +203,33 @@ fn data_objects(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     crate::data_objects::array(&items, ctx)
 }
 
+/// `event.target.getField(name)`: the field with that SOM path, which is the name an XFA form's fields have there, or null.
+fn get_field(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let name = text(&arg(args, 0), ctx)?;
+    let value = {
+        let h = host(ctx)?.borrow();
+        let field = |n: &&super::host::HNode| !n.gone && matches!(n.kind, super::model::XfaKind::Field | super::model::XfaKind::ExclGroup);
+        h.nodes.iter().filter(field).find(|n| *n.som == *name).map(|n| n.value.clone())
+    };
+    let Some(value) = value else { return Ok(JsValue::null()) };
+    let field = ObjectInitializer::new(ctx)
+        .property(js_string!("name"), js_string!(name.as_str()), Attribute::ENUMERABLE)
+        .property(js_string!("value"), js_string!(value.as_str()), Attribute::ENUMERABLE)
+        .function(NativeFunction::from_fn_ptr(signature_validate), js_string!("signatureValidate"), 0)
+        .build();
+    Ok(field.into())
+}
+
+/// `field.signatureValidate()`: -1 for a field that is no signature field, 0 for an unsigned one and 1, a signature whose
+/// validity is not known, for a signed one: a script may only ask, the viewer's own check says whether it is valid.
+fn signature_validate(this: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let Some(field) = this.as_object() else { return Ok(JsValue::from(-1)) };
+    let name = field.get(js_string!("name"), ctx)?;
+    let name = text(&name, ctx)?;
+    let signed = host(ctx)?.borrow().doc.signatures.iter().find(|(som, _)| *som == name).map(|(_, signed)| *signed);
+    Ok(JsValue::from(signed.map_or(-1, i32::from)))
+}
+
 /// `xfa.layout.pageCount()` and `absPageCount()`: the document's page count.
 fn layout_page_count(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     Ok(JsValue::from(host(ctx)?.borrow().doc.page_count as f64))
@@ -312,6 +339,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(super::attachments::contents), js_string!("getDataObjectContents"), 2)
         .function(NativeFunction::from_fn_ptr(super::attachments::set_contents), js_string!("setDataObjectContents"), 3)
         .function(NativeFunction::from_fn_ptr(super::attachments::remove), js_string!("removeDataObject"), 1)
+        .function(NativeFunction::from_fn_ptr(get_field), js_string!("getField"), 1)
         .accessor(js_string!("numPages"), Some(page_count), None, rw)
         .accessor(js_string!("dataObjects"), Some(attached), None, rw)
         .build();

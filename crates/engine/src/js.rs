@@ -1446,15 +1446,35 @@ impl Session {
     /// `/AA /WP` before printing, `/OpenAction` on opening) in document `id`'s retained realm.
     /// Each action's field changes are one undoable edit. A failing action is reported in the
     /// output and the next one still runs; it never stops the save or print, which must not
-    /// lose the user's work. Requests are limited to what an unasked script may make. With
-    /// JavaScript off, on an XFA form, or with no such action, nothing runs.
+    /// lose the user's work. Requests are limited to what an unasked script may make. An XFA form
+    /// runs its template's preSave scripts before a save instead, and nothing before printing. With
+    /// JavaScript off or no such action, nothing runs.
     pub fn run_document_actions(&mut self, id: DocId, event: DocumentScriptEvent) -> JsOutput {
         if self.js_off {
             return JsOutput::default();
         }
-        let Some(doc) = self.get(id).filter(|d| d.info.xfa.is_none()) else { return JsOutput::default() };
+        let Some(doc) = self.get(id) else { return JsOutput::default() };
+        if doc.info.xfa.is_some() {
+            return if event == DocumentScriptEvent::WillSave { self.run_xfa_pre_save(id) } else { JsOutput::default() };
+        }
         let scripts = doc.editor.as_ref().map(|e| pdfcraft_forms::document_action_scripts(&e.cos, event.trigger())).unwrap_or_default();
         self.run_actions(id, event, &scripts)
+    }
+
+    /// Run the preSave scripts of the laid-out XFA form `id` as one undoable edit. A signed form is left as it is: a
+    /// change would break what was signed.
+    fn run_xfa_pre_save(&mut self, id: DocId) -> JsOutput {
+        let scripted = |d: &Document| d.xfa_template.as_ref().is_some_and(|t| pdfcraft_xfa::has_event(t, crate::xfa::PRE_SAVE));
+        if !self.get(id).is_some_and(|d| d.editor.is_some() && !d.is_signed() && scripted(d)) {
+            return JsOutput::default();
+        }
+        let edit = Edit::XfaEvent { som: String::new(), activity: crate::xfa::PRE_SAVE.into() };
+        let mut out = match self.with_own_js_output(id, |s| s.apply(id, edit)) {
+            Ok(((), out)) => out,
+            Err(e) => JsOutput { errors: vec![format!("{} script: {e}", crate::xfa::PRE_SAVE)], ..Default::default() },
+        };
+        unasked_requests(&mut out.requests);
+        out
     }
 
     fn run_actions(&mut self, id: DocId, event: DocumentScriptEvent, scripts: &[String]) -> JsOutput {

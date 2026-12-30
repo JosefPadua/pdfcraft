@@ -75,8 +75,8 @@ fn hostile_property_trees_are_cut_to_the_limits() {
     let attrs: String = (0..500).map(|i| format!(" a{i}=\"{i}\"")).collect();
     // Many lists of many entries: only two lists are kept (a field has two at most), each to the
     // list's own entry limit, and the lists count against the budget like any property.
-    let entries = "<text>e</text>".repeat(1_200);
-    let lists = format!("<items>{entries}</items>").repeat(40);
+    let entries = "<text>e</text>".repeat(10_500);
+    let lists = format!("<items>{entries}</items>").repeat(5);
     for body in [
         format!("<field name=\"f\"><border>{edges}</border></field>"),
         format!("<field name=\"f\"><border>{deep}</border></field>"),
@@ -88,7 +88,7 @@ fn hostile_property_trees_are_cut_to_the_limits() {
         let (f, warnings) = first_field(&template(&format!("{body}{body}")));
         assert_eq!(warnings.iter().filter(|w| *w == PROPS_CUT_WARNING).count(), 1, "once: {warnings:?}");
         let props = &f.common.props;
-        // The first two lists' entries are the lists' own (up to 1,000 each), not property
+        // The first two lists' entries are the lists' own (up to 10,000 each), not property
         // elements; any further list, entries and all, counts against the budget.
         let mut lists = 0;
         let elements: usize = props
@@ -97,7 +97,7 @@ fn hostile_property_trees_are_cut_to_the_limits() {
             .map(|p| match p.tag.as_str() {
                 "items" if lists < 2 => {
                     lists += 1;
-                    assert!(p.children.len() <= 1_000, "entries past the list's limit");
+                    assert!(p.children.len() <= 10_000, "entries past the list's limit");
                     1
                 }
                 _ => count(p),

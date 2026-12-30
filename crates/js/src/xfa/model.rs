@@ -98,6 +98,8 @@ pub struct XfaDoc {
     pub highlight: bool,
     /// The document's embedded files, for `event.target.dataObjects`.
     pub data_objects: std::sync::Arc<[crate::DataObjectInfo]>,
+    /// The SOM paths of the signature fields, each with whether it is signed, for `event.target.getField(…)`.
+    pub signatures: std::sync::Arc<[(String, bool)]>,
 }
 
 /// Something a script changed or asked for.

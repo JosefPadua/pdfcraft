@@ -17,8 +17,9 @@ const MAX_DEPTH: usize = 64;
 const MAX_NODES: u32 = 2_000_000;
 /// Largest decoded inline image.
 const MAX_IMAGE: usize = 32 << 20;
-/// Most items a choice list keeps.
-const MAX_ITEMS: usize = 1000;
+/// Most items a choice list keeps: as many as scripts can give one. A list of a country's towns runs to
+/// several thousand.
+const MAX_ITEMS: usize = 10_000;
 /// Longest text run kept.
 const MAX_TEXT: usize = 1 << 20;
 /// Most content areas kept on one page area. A master page has a handful (the most in the
@@ -893,7 +894,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
-        data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
+        data_unbound: binds_to_nothing(n),
         kept_apart: false,
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
@@ -1147,10 +1148,16 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
         break_before_mode: break_mode("breakBefore", "before"),
         break_after_mode: break_mode("breakAfter", "after"),
-        unbound: child(n, "bind").and_then(|b| b.attribute("match")).is_some_and(|m| m.trim() == "none"),
+        unbound: binds_to_nothing(n),
+        undescribed: false,
         adopted: Default::default(),
         switched: false,
     }
+}
+
+/// `<bind match="none">`: the object takes no part in data binding (XFA 3.3 p. 194).
+fn binds_to_nothing(n: XmlNode) -> bool {
+    child(n, "bind").and_then(|b| b.attribute("match")).is_some_and(|m| m.trim() == "none")
 }
 
 /// The template object element `c` stands for (a subform, area, field, draw or exclusion group,
@@ -1185,6 +1192,8 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
             tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
             scripts: parse_events(c),
             required: must_be_filled(child(c, "validate")),
+            data_unbound: binds_to_nothing(c),
+            kept_apart: false,
         })),
         _ => return None,
     })
@@ -1491,6 +1500,9 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         cache: Default::default(),
     };
     crate::model::mark_switched(&mut tpl);
+    if let Some(shape) = crate::data::described_data(root) {
+        crate::data::mark_undescribed(&mut tpl, &shape);
+    }
     crate::data::mark_bindings(&mut tpl);
     crate::data::number_star_refs(&mut tpl);
     let mut paths = std::collections::BTreeSet::new();

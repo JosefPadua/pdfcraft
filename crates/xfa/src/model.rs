@@ -577,6 +577,10 @@ pub struct Subform {
     /// (XFA 3.3 p. 176). Data binding treats it as a nameless subform, so what it holds binds
     /// in the enclosing data scope, while scripts still reach it by name (p. 194).
     pub unbound: bool,
+    /// It has no `<bind>` of its own, but the form's data description ([`crate::data::Shape`]) lists no
+    /// group of its name where it sits, so it is [`Self::unbound`] too: what it holds is described, and
+    /// binds, in the enclosing scope.
+    pub undescribed: bool,
     /// For an `unbound` subform: how many objects of each name it hands to the enclosing data
     /// scope, once for one instance of it (see `data::mark_bindings`). Empty otherwise.
     pub adopted: std::collections::HashMap<String, usize>,
@@ -624,6 +628,10 @@ pub struct ExclGroup {
     pub scripts: Vec<Script>,
     /// One of the buttons must be chosen (`<validate nullTest="error">` on the group).
     pub required: bool,
+    /// `<bind match="none">`, as [`Field::data_unbound`].
+    pub data_unbound: bool,
+    /// Its choice is kept with the form, as [`Field::kept_apart`].
+    pub kept_apart: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -725,10 +733,9 @@ pub struct Field {
     /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
     /// (XFA 3.3 p. 194).
     pub data_unbound: bool,
-    /// A [`Self::data_unbound`] field whose name is also a data node some section binds to: a check box
-    /// `claim` next to a section bound to `$.claim`, which it adds and takes away. Written there, its
-    /// value would make the data hold the section, so it is kept with the form instead
-    /// ([`crate::Overrides::values`]). Set once the template is parsed (`data::mark_bindings`).
+    /// A named [`Self::data_unbound`] field that can hold a value: the data has no place for it, so it is
+    /// kept with the form instead ([`crate::Overrides::values`]). Set once the template is parsed
+    /// (`data::mark_bindings`).
     pub kept_apart: bool,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.

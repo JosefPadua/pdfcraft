@@ -2020,21 +2020,29 @@ fn a_non_interactive_field_draws_its_data() {
     assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
 }
 
-/// An interactive `match="none"` field's widget still shows the same-named data, so it grows
-/// to hold those lines, not only the template's default.
+/// An interactive `match="none"` field shows its own value, not the data of its name, and grows to hold it: the
+/// template's default, or what was typed and is kept with the form.
 #[test]
 fn an_unbound_interactive_field_grows_to_hold_what_its_widget_shows() {
-    let height = |bind: &str| {
+    let lines = (1..10).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
+    let widget = |bind: &str, typed: Option<&str>| {
         let xdp = format!(
             r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
  <field name="memo" w="2in"><ui><textEdit multiLine="1"/></ui><font typeface="Arial" size="10pt"/><value><text>one line</text></value>{bind}</field>
 </subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><memo>1&#10;2&#10;3&#10;4&#10;5&#10;6&#10;7&#10;8&#10;9</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#
         );
-        let form = layout_xml(&xdp).unwrap();
-        form.pages.iter().flat_map(widgets).find(|w| w.name == "memo").expect("the widget").rect.h
+        let (tpl, _) = crate::parse(&xdp).unwrap();
+        let values = typed.map(|t| ("form[0].memo[0]".to_string(), t.to_string())).into_iter().collect();
+        let ov = crate::Overrides { values, ..Default::default() };
+        let form = crate::layout(&tpl, crate::with_kept_apart(&tpl, crate::parse_datasets(&xdp), &ov).as_ref()).unwrap();
+        let widget = form.pages.iter().flat_map(widgets).find(|w| w.name == "memo").expect("the widget").clone();
+        (widget.value.unwrap_or_default(), widget.rect.h)
     };
-    let (unbound, bound) = (height(r#"<bind match="none"/>"#), height(""));
-    assert!((unbound - bound).abs() < 0.01, "as tall as a bound field showing the same lines: {unbound} vs {bound}");
+    let none = r#"<bind match="none"/>"#;
+    let (bound, unbound, typed) = (widget("", None), widget(none, None), widget(none, Some(&lines)));
+    assert_eq!((bound.0.as_str(), unbound.0.as_str(), typed.0.as_str()), (lines.as_str(), "one line", lines.as_str()));
+    assert!((typed.1 - bound.1).abs() < 0.01, "as tall as a bound field showing the same lines: {} vs {}", typed.1, bound.1);
+    assert!(unbound.1 < bound.1, "{} vs {}", unbound.1, bound.1);
 }
 
 /// A SOM path names the template field its segment numbers count to, repeating rows included.
@@ -2952,12 +2960,12 @@ fn choice_values_are_saved_values_first_deduplicated_and_defaults_are_saved_valu
     let form = layout_xml(&tpl).unwrap();
     assert_eq!(widgets(&form.pages[0]).iter().find(|w| w.name == "langs").unwrap().value.as_deref(), Some("English\nSpanish"));
     // More items than the cap: kept to the cap, and said so.
-    let many: String = (0..1500).map(|i| format!("<text>i{i}</text>")).collect();
+    let many: String = (0..10_500).map(|i| format!("<text>i{i}</text>")).collect();
     let tpl = fields_template("").replace("<items><text>A</text><text>B</text></items>", &format!("<items>{many}</items>"));
     let form = layout_xml(&tpl).unwrap();
     let other = widgets(&form.pages[0]).into_iter().find(|w| w.name == "other").unwrap();
-    assert!(matches!(&other.kind, WidgetKind::Choice { options, .. } if options.len() == 1000));
-    assert!(form.warnings.iter().any(|w| w.contains("other") && w.contains("1000 items")), "{:?}", form.warnings);
+    assert!(matches!(&other.kind, WidgetKind::Choice { options, .. } if options.len() == 10_000));
+    assert!(form.warnings.iter().any(|w| w.contains("other") && w.contains("10000 items")), "{:?}", form.warnings);
 }
 
 #[test]

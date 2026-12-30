@@ -83,6 +83,19 @@ pub fn som_to_path(som: &str) -> DataPath {
 /// which segments are transparent; segments it doesn't have (page-set objects, or a SOM from
 /// another template) are kept.
 pub fn data_path(tpl: &Template, som: &str) -> DataPath {
+    path_as(tpl, som, Binding::Current)
+}
+
+/// Which rules a path follows.
+#[derive(Clone, Copy, PartialEq)]
+enum Binding {
+    Current,
+    /// Those before fields that bind to nothing were kept apart from the data, before the data description was read, and
+    /// before a page area's references were taken from the record: where [`values_by_name`] looks.
+    ByName,
+}
+
+fn path_as(tpl: &Template, som: &str, binding: Binding) -> DataPath {
     #[cfg(test)]
     DATA_PATHS.with(|n| n.set(n.get().saturating_add(1)));
     let mut out = DataPath::new();
@@ -97,6 +110,9 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
     let record = || record_cell.get_or_init(|| record_path(tpl)).as_ref();
     // The `match="none"` subforms passed through since the last data scope ([`data_index`]).
     let mut through: Vec<Step> = Vec::new();
+    // The SOM segments of every container passed through since then, and whether that scope is the page area itself.
+    let mut inside = String::new();
+    let mut in_page_area = false;
     for (i, (name, index)) in segments.into_iter().enumerate() {
         // A page area's SOM index is the page made from it; see [`page_area_index`].
         let index = if i == 0 { page_area_index.unwrap_or(index) } else { index };
@@ -114,7 +130,10 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
         let (found, index, data_ref) = match level {
             // Master-page objects are named under their page area, which is a data scope.
             None if i == 0 => match tpl.root.page_set.as_ref().and_then(|ps| ps.areas.iter().find(|a| a.name.as_deref() == Some(name.as_str()))) {
-                Some(area) => (Some(Container::Children(&area.items)), index, None),
+                Some(area) => {
+                    in_page_area = binding == Binding::Current;
+                    (Some(Container::Children(&area.items)), index, None)
+                }
                 None => (None, index, None),
             },
             None => (None, index, None),
@@ -123,16 +142,23 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
                     let node = step.node;
                     let data_ref = node.common().data_ref.as_deref().map(|r| (r, node.common().star_ordinal.saturating_add(step.instance)));
                     match node {
-                        Node::Subform(sf) if sf.unbound => {
+                        Node::Subform(sf) if sf.unbound && !(sf.undescribed && binding == Binding::ByName) => {
                             through.push(step);
+                            inside.push_str(&format!("{name}[{index}]."));
                             (Some(Container::Area(&sf.children)), index, None)
                         }
-                        Node::Area(a) => (Some(Container::Area(&a.children)), index, None),
+                        Node::Area(a) => {
+                            inside.push_str(&format!("{name}[{index}]."));
+                            (Some(Container::Area(&a.children)), index, None)
+                        }
                         Node::Subform(sf) => (Some(Container::Children(&sf.children)), data_index(&through, &step, &name), data_ref),
-                        Node::Field(f) if f.kept_apart => {
+                        // Named with the containers it is in, which are no nodes of the data: two of them may hold
+                        // objects of one name.
+                        node if binding == Binding::Current && kept_apart(node) => {
                             level = None;
-                            out.push((format!("{APART}{name}"), data_index(&through, &step, &name)));
+                            out.push((format!("{APART}{inside}{name}"), index));
                             through.clear();
+                            inside.clear();
                             continue;
                         }
                         Node::Field(_) | Node::ExclGroup(_) => (None, data_index(&through, &step, &name), data_ref),
@@ -142,21 +168,41 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
                 None => (None, index, None),
             },
         };
+        // Page content binds only by a reference (XFA 3.3, "Page Background"), and the page area is no node of the data
+        // for one to start from: it starts from the record.
+        if in_page_area
+            && data_ref.is_some_and(|(r, star)| resolve_ref(r, &out, record(), star).is_some())
+            && let Some(record) = record()
+        {
+            out = record.clone();
+            in_page_area = false;
+        }
         match found {
             Some(Container::Area(children)) => level = Some(children),
             Some(Container::Children(children)) => {
                 level = Some(children);
                 through.clear();
+                inside.clear();
                 bind(&mut out, name, index, data_ref, data_ref.and_then(|_| record()));
             }
             None => {
                 level = None;
                 through.clear();
+                inside.clear();
                 bind(&mut out, name, index, data_ref, data_ref.and_then(|_| record()));
             }
         }
     }
     out
+}
+
+/// Whether `node`'s value is kept apart from the data ([`Field::kept_apart`]).
+fn kept_apart(node: &Node) -> bool {
+    match node {
+        Node::Field(f) => f.kept_apart,
+        Node::ExclGroup(g) => g.kept_apart,
+        _ => false,
+    }
 }
 
 /// Extend `out`, the parent's data path, with the node the object `name[index]` binds to: the
@@ -182,7 +228,7 @@ fn bind(out: &mut DataPath, name: String, index: usize, data_ref: Option<(&str, 
 /// container (alternatives such as a person's or a company's details, of which the data holds
 /// one). Anything else (another DOM such as `$form`, `..`, signed indexes, predicates,
 /// functions) is `None`.
-fn resolve_ref(r: &str, parent: &DataPath, record: Option<&DataPath>, star: usize) -> Option<DataPath> {
+pub(super) fn resolve_ref(r: &str, parent: &DataPath, record: Option<&DataPath>, star: usize) -> Option<DataPath> {
     let r = r.trim();
     let after = |prefix: &str| r.strip_prefix(prefix).filter(|rest| rest.is_empty() || rest.starts_with('.'));
     let (mut path, rest) = if let Some(rest) = after("$record") {
@@ -290,7 +336,7 @@ pub(crate) fn held_paths(tpl: &Template, nodes: &[Node], som: &str, out: &mut Ve
             Node::Subform(s) if s.data_name().is_none() && !c.follows_ref => held_paths(tpl, &s.children, &here, out, depth + 1),
             Node::Area(a) => held_paths(tpl, &a.children, &here, out, depth + 1),
             Node::Field(f) if !f.binds_data() => {}
-            Node::ExclGroup(_) if c.name.is_none() => {}
+            Node::ExclGroup(g) if c.name.is_none() || g.data_unbound => {}
             Node::Subform(_) | Node::Field(_) | Node::ExclGroup(_) => out.push(data_path(tpl, &here)),
             Node::Draw(_) => {}
         }
@@ -652,6 +698,7 @@ fn adopted_one(node: &Node, name: &str) -> usize {
         Node::Subform(sf) if sf.unbound => sf.adopted.get(name).copied().unwrap_or(0).saturating_mul(crate::layout::instance_count(&sf.occur, 0)),
         Node::Area(_) => 0,
         Node::Subform(sf) if sf.common.name.is_none() => 0,
+        other if kept_apart(other) => 0,
         // An object bound by a reference it follows takes no node named after it.
         other if other.common().follows_ref => 0,
         other => usize::from(other.common().name.as_deref() == Some(name)),
@@ -716,6 +763,7 @@ pub(crate) fn mark_bindings(tpl: &mut Template) {
             c.follows_ref = c.data_ref.as_deref().is_some_and(followable);
         }
     }
+    let apart = mark_kept_apart(tpl);
     let root = &mut tpl.root;
     root.common.follows_ref = root.common.data_ref.as_deref().is_some_and(followable);
     mark(&mut root.children, 1);
@@ -736,12 +784,13 @@ pub(crate) fn mark_bindings(tpl: &mut Template) {
                     }
             })
     }
-    let explicit = tpl.root.unbound
+    // The paths of values kept apart don't end in their objects' names.
+    let explicit = apart
+        || tpl.root.unbound
         || tpl.root.common.follows_ref
         || any(&tpl.root.children, 1)
         || tpl.root.page_set.iter().flat_map(|ps| ps.areas.iter()).any(|a| any(&a.items, 1));
     tpl.explicit_binds = explicit;
-    mark_kept_apart(tpl);
 }
 
 /// Starts the last segment of the data path of a field whose value is kept apart from the data
@@ -796,7 +845,7 @@ pub fn misplaced_values(tpl: &Template, data: &DataNode) -> Vec<Misplaced> {
             let som = path_som(path);
             let default = match template_object(tpl, &som) {
                 Some(Node::Field(f)) if f.binds_data() || f.kept_apart => f.value.plain().map(|v| f.saved_value(v.trim())),
-                Some(Node::ExclGroup(_)) => None,
+                Some(Node::ExclGroup(g)) if !g.data_unbound || g.kept_apart => None,
                 _ => return,
             };
             let to = data_path(tpl, &som);
@@ -819,96 +868,118 @@ pub fn misplaced_values(tpl: &Template, data: &DataNode) -> Vec<Misplaced> {
     out
 }
 
-/// Find the fields that bind to nothing but have the name of a data node a section binds to
-/// ([`crate::model::Field::kept_apart`]).
-fn mark_kept_apart(tpl: &mut Template) {
-    use std::collections::HashSet;
+/// The values at the nodes objects took their names from before the rules [`Binding::ByName`] names, for the objects that
+/// bind elsewhere now. PdfCraft wrote them there, and so may whoever fills a form in by its names. Left out are nodes
+/// another object binds to, values the data also holds where the object binds now, and, unless PdfCraft wrote the data
+/// (`ours`), what the object keeps apart from it: another program's data there is no value of the form.
+pub fn values_by_name(tpl: &Template, data: &DataNode, ours: bool) -> Vec<Misplaced> {
     /// The names on the way to a data node.
-    type Names = Vec<String>;
-    fn candidate(f: &Field) -> Option<&str> {
-        f.common.name.as_deref().filter(|_| f.data_unbound && f.ui != crate::model::Ui::Button)
+    fn names(path: &DataPath) -> Vec<&str> {
+        path.iter().map(|(n, _)| n.as_str()).collect()
     }
-    fn names<'a>(nodes: &'a [Node], out: &mut HashSet<&'a str>, depth: usize) {
-        for n in nodes.iter().filter(|_| depth <= MAX_DEPTH) {
-            match n {
-                Node::Subform(s) => names(&s.children, out, depth + 1),
-                Node::Area(a) => names(&a.children, out, depth + 1),
-                Node::Field(f) => out.extend(candidate(f)),
-                Node::ExclGroup(_) | Node::Draw(_) => {}
-            }
-        }
-    }
-    /// The data nodes sections bind to, or pass through, by a reference or a name that has one of `wanted` in it, and
-    /// the nodes the candidate fields would take, in document order.
-    struct Found<'a> {
+    struct Walk<'a> {
         tpl: &'a Template,
-        wanted: HashSet<&'a str>,
-        sections: HashSet<Names>,
-        fields: Vec<Names>,
+        data: &'a DataNode,
+        ours: bool,
+        moved: Vec<Misplaced>,
+        /// The nodes the other objects bind to.
+        bound: Vec<DataPath>,
     }
-    fn walk(at: &mut Found, nodes: &[Node], som: &str, depth: usize) {
-        if depth > MAX_DEPTH {
-            return;
-        }
-        let sibs = SomIndices::of(nodes);
-        for (i, n) in nodes.iter().enumerate() {
-            let c = n.common();
-            let here = match &c.name {
-                Some(name) => format!("{som}.{name}[{}]", sibs.at(i)),
-                None => som.to_string(),
-            };
-            let path = |tpl: &Template| -> Names { data_path(tpl, &here).into_iter().map(|(name, _)| name).collect() };
-            match n {
-                Node::Subform(s) => {
-                    let steps = c.data_ref.as_deref().filter(|_| c.follows_ref).or(s.data_name()).unwrap_or_default();
-                    if steps.split(['.', '[']).any(|step| at.wanted.contains(step.trim())) {
-                        let mut path = path(at.tpl);
-                        while !path.is_empty() && at.sections.insert(path.clone()) {
-                            path.pop();
+    impl Walk<'_> {
+        /// `elsewhere`: a container on the way is itself bound by other rules now.
+        fn nodes(&mut self, nodes: &[Node], som: &str, elsewhere: bool, depth: usize) {
+            if depth > MAX_DEPTH {
+                return;
+            }
+            let sibs = SomIndices::of(nodes);
+            for (i, n) in nodes.iter().enumerate() {
+                let c = n.common();
+                let at = |k: usize| match &c.name {
+                    Some(name) => format!("{som}.{name}[{}]", sibs.at(i) + k),
+                    None => som.to_string(),
+                };
+                match n {
+                    Node::Subform(sf) => {
+                        // Every row the data has by either rule.
+                        let rows = |binding| match path_as(self.tpl, &at(0), binding).split_last() {
+                            Some(((name, first), parent)) if c.name.is_some() && sf.occur.max != Some(1) => {
+                                self.data.count(&parent.to_vec(), name).saturating_sub(*first)
+                            }
+                            _ => 1,
+                        };
+                        let count = rows(Binding::Current).max(rows(Binding::ByName)).clamp(1, crate::layout::MAX_PAGES);
+                        for k in 0..count {
+                            let here = at(k);
+                            if sf.data_name().is_some() || c.follows_ref {
+                                self.bound.push(data_path(self.tpl, &here));
+                            }
+                            self.nodes(&sf.children, &here, elsewhere || sf.undescribed, depth + 1);
                         }
                     }
-                    walk(at, &s.children, &here, depth + 1);
-                }
-                Node::Area(a) => walk(at, &a.children, &here, depth + 1),
-                Node::Field(f) if candidate(f).is_some() => {
-                    let path = path(at.tpl);
-                    at.fields.push(path);
-                }
-                Node::Field(_) | Node::ExclGroup(_) | Node::Draw(_) => {}
-            }
-        }
-    }
-    fn mark(nodes: &mut [Node], clash: &mut std::vec::IntoIter<bool>, depth: usize) {
-        for n in nodes.iter_mut().filter(|_| depth <= MAX_DEPTH) {
-            match n {
-                Node::Subform(s) => mark(&mut s.children, clash, depth + 1),
-                Node::Area(a) => mark(&mut a.children, clash, depth + 1),
-                Node::Field(f) => {
-                    if candidate(f).is_some() {
-                        f.kept_apart = clash.next().unwrap_or_default();
+                    Node::Area(a) => self.nodes(&a.children, &at(0), elsewhere, depth + 1),
+                    Node::Field(_) | Node::ExclGroup(_) if c.name.is_some() => {
+                        let (here, apart) = (at(0), kept_apart(n));
+                        let to = data_path(self.tpl, &here);
+                        if (elsewhere || apart) && (self.ours || !apart) {
+                            let from = path_as(self.tpl, &here, Binding::ByName);
+                            let text = self.data.value_at(&from).filter(|t| from != to && !t.trim().is_empty());
+                            if let Some(text) = text
+                                && self.data.value_at(&to).is_none_or(|v| v.trim().is_empty())
+                            {
+                                self.moved.push(Misplaced { som: here, from, text });
+                            }
+                        }
+                        if !apart {
+                            self.bound.push(to);
+                        }
                     }
+                    Node::Field(_) | Node::ExclGroup(_) | Node::Draw(_) => {}
                 }
-                Node::ExclGroup(_) | Node::Draw(_) => {}
             }
         }
     }
-    let mut wanted = HashSet::new();
-    names(&tpl.root.children, &mut wanted, 1);
-    if wanted.is_empty() {
-        return;
-    }
+    let mut walk = Walk { tpl, data, ours, moved: Vec::new(), bound: Vec::new() };
     let root = format!("{}[0]", tpl.root.common.name.as_deref().unwrap_or_default());
-    let mut found = Found { tpl, wanted, sections: HashSet::new(), fields: Vec::new() };
-    walk(&mut found, &tpl.root.children, &root, 1);
-    if found.sections.is_empty() {
-        return;
+    walk.nodes(&tpl.root.children, &root, false, 1);
+    for area in tpl.root.page_set.iter().flat_map(|ps| &ps.areas) {
+        if let Some(name) = &area.name {
+            walk.nodes(&area.items, &format!("{name}[0]"), true, 1);
+        }
     }
-    let clash: Vec<bool> = found.fields.iter().map(|p| found.sections.contains(p)).collect();
-    if clash.contains(&true) {
-        // Paths of these fields don't end in their names.
-        tpl.explicit_binds = true;
-        mark(&mut tpl.root.children, &mut clash.into_iter(), 1);
+    let Walk { mut moved, bound, .. } = walk;
+    if !moved.is_empty() {
+        let bound: std::collections::HashSet<Vec<&str>> = bound.iter().map(names).collect();
+        moved.retain(|m| !bound.contains(&names(&m.from)));
     }
+    moved
+}
+
+/// Mark the fields and exclusion groups that bind to nothing yet hold a value ([`Field::kept_apart`]); whether there is any.
+fn mark_kept_apart(tpl: &mut Template) -> bool {
+    fn mark(nodes: &mut [Node], depth: usize) -> bool {
+        let mut any = false;
+        for n in nodes.iter_mut().filter(|_| depth <= MAX_DEPTH) {
+            any |= match n {
+                Node::Subform(s) => mark(&mut s.children, depth + 1),
+                Node::Area(a) => mark(&mut a.children, depth + 1),
+                Node::Field(f) => {
+                    f.kept_apart = f.data_unbound && f.common.name.is_some() && f.ui != crate::model::Ui::Button;
+                    f.kept_apart
+                }
+                Node::ExclGroup(g) => {
+                    g.kept_apart = g.data_unbound && g.common.name.is_some();
+                    g.kept_apart
+                }
+                Node::Draw(_) => false,
+            };
+        }
+        any
+    }
+    let mut any = mark(&mut tpl.root.children, 1);
+    for area in tpl.root.page_set.iter_mut().flat_map(|ps| ps.areas.iter_mut()) {
+        any |= mark(&mut area.items, 1);
+    }
+    any
 }
 
 /// The template field the object at a SOM path is an instance of, each segment's number counted
@@ -995,7 +1066,7 @@ pub(super) fn path_som(path: &DataPath) -> String {
 
 /// The record `$record` names in a reference: the root subform's data node, the one its own
 /// reference names when it has one this binding follows, else the group named after it.
-fn record_path(tpl: &Template) -> Option<DataPath> {
+pub(super) fn record_path(tpl: &Template) -> Option<DataPath> {
     let by_name = tpl.root.common.name.clone().map(|n| vec![(n, 0)]);
     match tpl.root.common.data_ref.as_deref() {
         Some(r) => resolve_ref(r, &DataPath::new(), by_name.as_ref(), 0).or(by_name),

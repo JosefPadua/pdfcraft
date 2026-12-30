@@ -559,6 +559,8 @@ struct FieldInfo {
     /// Radio groups: each button's on state and SOM path (each button of an XFA radio group is a
     /// field of its own, with scripts of its own).
     buttons: Vec<(String, String)>,
+    /// A choice list's entries: the saved value and the text shown for it.
+    options: Vec<(String, String)>,
 }
 
 /// The generated fields of `doc`, by name, as the runner tracks them.
@@ -578,7 +580,7 @@ fn field_infos(doc: &pdfcraft_cos::Document) -> HashMap<String, FieldInfo> {
             } else {
                 Vec::new()
             };
-            (f.name, FieldInfo { kind: f.kind, value: f.value, on_state, multi, buttons })
+            (f.name, FieldInfo { kind: f.kind, value: f.value, on_state, multi, buttons, options: f.options })
         })
         .collect()
 }
@@ -595,6 +597,14 @@ fn data_text(info: &FieldInfo) -> String {
         }
         _ => info.value.join("\n"),
     }
+}
+
+/// The field's value as its event gives it to a script (`xfa.event.newText`, `fullText`): the text the user
+/// sees. A choice list's entries show another text than they save, and a script compares the event's
+/// with the text shown (`rawValue` is the saved value); one typed that is no entry is as typed.
+fn event_text(info: &FieldInfo) -> String {
+    let shown = |v: &String| info.options.iter().find(|(saved, _)| saved == v).map_or_else(|| v.clone(), |(_, shown)| shown.clone());
+    info.value.iter().map(shown).collect::<Vec<_>>().join("\n")
 }
 
 /// Runs the scripts of one event (opening, a change, a click) against one document: what
@@ -716,12 +726,15 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// The script engine for this event.
     fn session(&mut self) -> &mut XfaSession {
+        // Asked for only while there is no session: reading the fields costs time.
+        let signatures = if self.session.is_none() { signature_fields(self.doc) } else { Default::default() };
         let doc_info = XfaDoc {
             file_name: String::new(),
             page: 0,
             page_count: self.run.page_count,
             highlight: self.run.highlight,
             data_objects: self.run.data_objects.clone(),
+            signatures,
         };
         let scale = self.run.time_scale;
         #[cfg(not(target_arch = "wasm32"))]
@@ -753,8 +766,15 @@ impl<'a, 'b> Runner<'a, 'b> {
 
     /// Put the values an earlier version of PdfCraft wrote where nothing binds ([`pdfcraft_xfa::misplaced_values`]) at the
     /// data nodes their fields bind to, so the form still shows them once it is laid out again.
-    fn move_misplaced_values(&mut self) {
-        let misplaced = self.data.as_ref().map(|d| pdfcraft_xfa::misplaced_values(self.tpl, d)).unwrap_or_default();
+    /// `ours`: PdfCraft laid the form out before, so the data is what it wrote ([`pdfcraft_xfa::values_by_name`]).
+    fn move_misplaced_values(&mut self, ours: bool) {
+        let Some(data) = &self.data else { return };
+        let mut misplaced = pdfcraft_xfa::values_by_name(self.tpl, data, ours);
+        for m in pdfcraft_xfa::misplaced_values(self.tpl, data) {
+            if !misplaced.iter().any(|have| have.from == m.from) {
+                misplaced.push(m);
+            }
+        }
         for m in misplaced {
             let to = pdfcraft_xfa::data_path(self.tpl, &m.som);
             self.write_value(&m.som, to, m.text);
@@ -1737,7 +1757,8 @@ fn value_unchanged(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, v: O
 ///
 /// layout:ready runs here, where forms set themselves up (turning field highlighting on, say),
 /// and again whenever a later script lays the form out again ([`Runner::finish`]).
-pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mut XfaRun) -> Result<Changes, String> {
+/// `ours`: PdfCraft had laid the form out in the file being opened.
+pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, ours: bool, run: &mut XfaRun) -> Result<Changes, String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
     // The scripts read the live form (template, data and overrides), not the pages, so the
     // pages are laid out once, after the last of the initialize scripts. Laying a large form out
@@ -1745,7 +1766,7 @@ pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &mu
     // form was kept half initialized: a page its initialize scripts hide stayed open to typing
     // until the next opening hid it and reset its data.
     r.defer_relayout = true;
-    r.move_misplaced_values();
+    r.move_misplaced_values(ours);
     let initialize = children_first(r.events_named("initialize"));
     for ev in &initialize {
         r.run(ev, "")?;
@@ -1844,7 +1865,7 @@ pub(crate) fn on_changes(
     for name in names {
         let som = r.by_som().iter().find(|(_, f)| *f == name).map(|(s, _)| s.clone());
         let Some(som) = som else { continue };
-        let value = r.fields().get(name).map(|f| f.value.join("\n")).unwrap_or_default();
+        let value = r.fields().get(name).map(event_text).unwrap_or_default();
         let clicked = r.clicked(name, &som, done.get(name).or_else(|| before.get(name)));
         let steps: &[&str] = if clicked.is_some() { &TOGGLE_ORDER } else { &["change"] };
         // A radio group's button now on runs each activity's scripts after the group's, and
@@ -1936,6 +1957,9 @@ pub(crate) fn typed_date(
 /// A button's click script (or any event, by SOM path and activity), then calculations.
 pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
+    if activity == PRE_SAVE {
+        return on_save(r);
+    }
     let events = r.events_of(som, activity);
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
@@ -1949,6 +1973,33 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     r.finish().map(|_| ())
 }
 
+/// The activity of a form's own scripts before it is saved.
+pub(crate) const PRE_SAVE: &str = "preSave";
+
+/// Run the form's preSave scripts, then the calculations when they changed something: a form stamps the file there (a new
+/// identifier, the date). One that fails is reported and the next still runs.
+fn on_save(mut r: Runner) -> Result<(), String> {
+    for ev in r.events_named(PRE_SAVE) {
+        r.run(&ev, "")?;
+    }
+    if !r.changes.is_empty() {
+        r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
+        r.calculates()?;
+    }
+    r.finish().map(|_| ())
+}
+
+/// The SOM paths of the signature fields of a laid-out form, each with whether it is signed.
+fn signature_fields(doc: &pdfcraft_cos::Document) -> Arc<[(String, bool)]> {
+    let holds_signature = |obj| doc.get(obj).as_dict().and_then(|d| d.get(b"V")).is_some_and(|v| !matches!(&*doc.resolve(v), pdfcraft_cos::Object::Null));
+    let signature = |f: &pdfcraft_forms::Field| f.kind == pdfcraft_forms::FieldKind::Signature;
+    let signed: HashMap<_, _> = pdfcraft_forms::fields(doc).iter().filter(|f| signature(f)).map(|f| (f.obj, holds_signature(f.obj))).collect();
+    if signed.is_empty() {
+        return Default::default();
+    }
+    pdfcraft_xfa::field_objects_by_som(doc).into_iter().filter_map(|(som, (_, obj))| Some((som, *signed.get(&obj)?))).collect()
+}
+
 /// A field gaining (`enter`) or losing (`exit`) focus: its scripts for that activity, then, when
 /// they changed something, the calculations. Returns what changed; nothing (and no error) when
 /// the field has no such script, so a focus change with nothing to run leaves the form alone.
@@ -1959,7 +2010,7 @@ pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
         return Ok(Changes::default());
     }
     // The field's value, as the script's event sees it (`xfa.event.prevText`, `newText`).
-    let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default();
+    let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(event_text)).unwrap_or_default();
     for ev in events {
         r.run(&ev, &value)?;
     }
