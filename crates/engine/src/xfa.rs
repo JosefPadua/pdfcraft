@@ -1991,7 +1991,8 @@ fn on_save(mut r: Runner) -> Result<(), String> {
 
 /// The SOM paths of the signature fields of a laid-out form, each with whether it is signed.
 fn signature_fields(doc: &pdfcraft_cos::Document) -> Arc<[(String, bool)]> {
-    let holds_signature = |obj| doc.get(obj).as_dict().and_then(|d| d.get(b"V")).is_some_and(|v| !matches!(&*doc.resolve(v), pdfcraft_cos::Object::Null));
+    let holds_signature =
+        |obj| doc.get(obj).as_dict().and_then(|d| d.get(b"V")).is_some_and(|v| !matches!(&*doc.resolve(v), pdfcraft_cos::Object::Null));
     let signature = |f: &pdfcraft_forms::Field| f.kind == pdfcraft_forms::FieldKind::Signature;
     let signed: HashMap<_, _> = pdfcraft_forms::fields(doc).iter().filter(|f| signature(f)).map(|f| (f.obj, holds_signature(f.obj))).collect();
     if signed.is_empty() {

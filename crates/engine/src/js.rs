@@ -1464,7 +1464,7 @@ impl Session {
     /// Run the preSave scripts of the laid-out XFA form `id` as one undoable edit. A signed form is left as it is: a
     /// change would break what was signed.
     fn run_xfa_pre_save(&mut self, id: DocId) -> JsOutput {
-        let scripted = |d: &Document| d.xfa_template.as_ref().is_some_and(|t| pdfcraft_xfa::has_event(t, crate::xfa::PRE_SAVE));
+        let scripted = |d: &crate::Document| d.xfa_template.as_ref().is_some_and(|t| pdfcraft_xfa::has_event(t, crate::xfa::PRE_SAVE));
         if !self.get(id).is_some_and(|d| d.editor.is_some() && !d.is_signed() && scripted(d)) {
             return JsOutput::default();
         }

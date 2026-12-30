@@ -31,12 +31,12 @@ mod values;
 mod write;
 
 use build::MAX_INDEX;
-pub(crate) use describe::{described_data, mark_undescribed};
 pub use build::build_data;
 #[cfg(test)]
 pub(crate) use dates::iso_to_data;
 pub(crate) use dates::{data_date_letters, data_to_iso, date_letters, date_tokens};
 pub use dates::{iso_to_pattern, pattern_to_iso};
+pub(crate) use describe::{described_data, mark_undescribed};
 #[cfg(test)]
 pub(crate) use import::MAX_IMPORT_BYTES;
 pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
@@ -44,8 +44,8 @@ pub use passwords::{clear_password_values, has_password_values};
 #[cfg(test)]
 pub(crate) use path::{ADOPTED_LOOKS, DATA_PATHS};
 pub use path::{
-    Misplaced, SwitchedSection, binds_elsewhere, data_path, is_kept_apart, misplaced_values, values_by_name, parse_datasets, same_template_object, som_to_path,
-    switched_section, with_kept_apart,
+    Misplaced, SwitchedSection, binds_elsewhere, data_path, is_kept_apart, misplaced_values, parse_datasets, same_template_object, som_to_path,
+    switched_section, values_by_name, with_kept_apart,
 };
 pub(crate) use path::{
     absent_in_data, data_instances, fields_with_ids, fields_with_som, mark_bindings, number_star_refs, section_instances, template_field,

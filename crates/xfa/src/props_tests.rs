@@ -111,7 +111,17 @@ fn hostile_property_trees_are_cut_to_the_limits() {
             p.children.iter().for_each(|c| all(c, out));
         }
         let mut flat = Vec::new();
-        props.elements.iter().for_each(|p| all(p, &mut flat));
+        // The entries of those two lists are bounded by the lists' own limits, and keep no attributes.
+        let mut lists = 0;
+        for p in &props.elements {
+            if p.tag == "items" && lists < 2 {
+                lists += 1;
+                flat.push(p);
+                assert!(p.children.iter().all(|entry| entry.attrs.is_empty() && entry.children.is_empty()));
+            } else {
+                all(p, &mut flat);
+            }
+        }
         let total: usize = flat.iter().map(|p| bytes(p)).sum::<usize>() + props.attrs.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
         assert!(total <= MAX_OBJECT_PROP_BYTES, "{total}");
         assert!(flat.iter().all(|p| p.attrs.len() <= 64) && props.attrs.len() <= 64);

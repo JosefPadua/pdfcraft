@@ -865,7 +865,8 @@ fn described(data: &str) -> String {
         r#"<subform name="party"><bind match="dataRef" ref="$.party"/><subform name="company_id"><field name="number" {TEXT}<bind match="dataRef" ref="$.number"/></field></subform><field name="city" {TEXT}</field></subform><subform name="unlisted"><field name="x" {TEXT}</field></subform>"#
     );
     let description = r#"<dd:dataDescription xmlns:dd="http://ns.adobe.com/data-description/" dd:name="form"><form><version/><party><name/><dd:group dd:model="choice"><person/><company/></dd:group><city/><number/><sent dd:minOccur="0"/></party><end/></form></dd:dataDescription>"#;
-    let datasets = format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>{data}</xfa:data>{description}</xfa:datasets>"#);
+    let datasets =
+        format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>{data}</xfa:data>{description}</xfa:datasets>"#);
     let xml = xdp(&body, "");
     format!("{}{datasets}</xdp:xdp>", &xml[..xml.find("<xfa:datasets").unwrap()])
 }
@@ -891,6 +892,31 @@ fn a_subform_the_data_description_leaves_out_is_no_node_of_the_data() {
     }
 }
 
+/// Every row's value written by name is found, each for its own row. What another program put under the name of a field that
+/// binds to nothing is no value of the form; what PdfCraft put there is.
+#[test]
+fn values_written_by_name_are_found_in_every_row() {
+    let body = format!(
+        r#"<subform name="party"><occur min="1" max="-1"/><bind match="dataRef" ref="$.party[*]"/><subform name="company_id"><field name="number" {TEXT}<bind match="dataRef" ref="$.number"/></field></subform></subform><field name="note" {TEXT}<bind match="none"/></field>"#
+    );
+    let description = r#"<dd:dataDescription xmlns:dd="http://ns.adobe.com/data-description/" dd:name="form"><form><party dd:maxOccur="-1"><number/></party></form></dd:dataDescription>"#;
+    let party = |n: u32| format!("<party><company_id><number>{n}</number></company_id></party>");
+    let datasets = format!(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{}{}<note>kept</note></form></xfa:data>{description}</xfa:datasets>"#,
+        party(1),
+        party(2)
+    );
+    let xml = xdp(&body, "");
+    let xml = format!("{}{datasets}</xdp:xdp>", &xml[..xml.find("<xfa:datasets").unwrap()]);
+    let (tpl, _) = crate::parse(&xml).unwrap();
+    let data = crate::parse_datasets(&xml).unwrap();
+    let found = |ours: bool| crate::values_by_name(&tpl, &data, ours).into_iter().map(|m| (m.som, m.text)).collect::<Vec<_>>();
+    let number = |row: usize, text: &str| (format!("form[0].party[{row}].company_id[0].number[0]"), text.to_string());
+    let rows = vec![number(0, "1"), number(1, "2")];
+    assert_eq!(found(false), rows);
+    assert_eq!(found(true), [rows, vec![("form[0].note[0]".to_string(), "kept".to_string())]].concat());
+}
+
 /// New nodes are written in the order the data description gives, with those a new group always has.
 #[test]
 fn new_data_follows_the_data_description() {
@@ -912,18 +938,17 @@ fn new_data_follows_the_data_description() {
         "<form><version>1.0</version><party><name></name><city></city><number>123</number></party><end>z</end></form>",
         "neither the choice nor what may be left out is added"
     );
-    assert_eq!(write("<form><party><number>1</number></party></form>", &[(&["form", "party", "city"], "Brno")]), "<form><party><city>Brno</city><number>1</number></party></form>");
+    assert_eq!(
+        write("<form><party><number>1</number></party></form>", &[(&["form", "party", "city"], "Brno")]),
+        "<form><party><city>Brno</city><number>1</number></party></form>"
+    );
 }
 
 /// A list as long as a country's towns keeps them all, the saved values with them.
 #[test]
 fn a_choice_list_of_several_thousand_items_is_kept_whole() {
     let items = |save: &str, p: &str| format!("<items{save}>{}</items>", (0..5341).map(|i| format!("<text>{p}{i}</text>")).collect::<String>());
-    let body = format!(
-        r#"<field name="town" w="2in" h="0.3in"><ui><choiceList/></ui>{}{}</field>"#,
-        items("", "Town "),
-        items(r#" save="1""#, "t")
-    );
+    let body = format!(r#"<field name="town" w="2in" h="0.3in"><ui><choiceList/></ui>{}{}</field>"#, items("", "Town "), items(r#" save="1""#, "t"));
     let (tpl, warnings) = crate::parse(&xdp(&body, "")).unwrap();
     let Some(crate::model::Node::Field(f)) = tpl.root.children.first() else { panic!("no field") };
     assert_eq!((f.items.len(), f.item_values.len()), (5341, 5341), "{warnings:?}");

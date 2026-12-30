@@ -903,7 +903,7 @@ pub fn values_by_name(tpl: &Template, data: &DataNode, ours: bool) -> Vec<Mispla
                         // Every row the data has by either rule.
                         let rows = |binding| match path_as(self.tpl, &at(0), binding).split_last() {
                             Some(((name, first), parent)) if c.name.is_some() && sf.occur.max != Some(1) => {
-                                self.data.count(&parent.to_vec(), name).saturating_sub(*first)
+                                self.data.count(parent, name).saturating_sub(*first)
                             }
                             _ => 1,
                         };

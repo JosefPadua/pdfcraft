@@ -109,8 +109,8 @@ pub use pdf::{AREA_KEY, CLICK_KEY, DATE_KEY, LAYOUT_KEY, NODE_KEY, SOM_KEY, Stri
 pub use picture::typed_date;
 pub use script::{
     FormNode, LiveForm, MAX_FORM_NODES, NodeKind, OVERRIDES_KEY, Overrides, ReachableObject, ScriptEvent, ScriptObjectIndex, apply_overrides,
-    data_of, embedded_fields, field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_tree, form_tree_paged,
-    has_event, has_focus_scripts, has_scripts, overrides, page_area_uses, path_is_drawn, path_is_embedded, refresh_value, rerender, reset_default,
+    data_of, embedded_fields, field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_tree, form_tree_paged, has_event,
+    has_focus_scripts, has_scripts, overrides, page_area_uses, path_is_drawn, path_is_embedded, refresh_value, rerender, reset_default,
     script_objects_for, set_overrides, template_of,
 };
 
