@@ -420,7 +420,11 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
             (Orientation::Landscape, lbl(tl!("Landscape"))),
         ],
     );
-    params.push(radio("orientation", row_label(tl!("Orientation:")), orientation, id_of(&ORIENTATION, d.orientation)));
+    // A booklet's sheets are always landscape, folded down the middle.
+    params.push(
+        radio("orientation", row_label(tl!("Orientation:")), orientation, id_of(&ORIENTATION, d.orientation))
+            .visible_when_in("handling", HANDLING.iter().filter(|(h, _)| *h != Handling::Booklet).map(|(_, id)| *id)),
+    );
     PrintSection::new(lbl(tl!("Page Sizing & Handling")), params)
 }
 

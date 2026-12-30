@@ -1948,6 +1948,27 @@ fn a_booklet_decides_two_sided_itself() {
     assert_eq!(h.state().print_draft.job("x").duplex, Some(Duplex::LongEdge), "back to the choice");
 }
 
+/// A layout offers Orientation only where it turns the sheet: a booklet is folded down the middle of a landscape sheet
+/// whichever is chosen, and the choice is still there for the other layouts.
+#[test]
+fn orientation_is_offered_only_where_it_turns_the_sheet() {
+    use pdfcraft_engine::print::{Orientation, layout};
+    let mut h = harness();
+    h.open();
+    h.set("orientation", json!("portrait"));
+    for handling in ["size", "poster", "multiple", "booklet", "label"] {
+        h.set("handling", json!(handling));
+        let turned = |orientation| {
+            let mut d = h.state().print_draft.clone();
+            d.orientation = orientation;
+            layout(&[(300.0, 400.0)], &d.settings(1, &[]).unwrap()).unwrap()[0].size
+        };
+        let turns = turned(Orientation::Portrait) != turned(Orientation::Landscape);
+        assert_eq!(h.query_by_label("Portrait").is_some(), turns, "{handling}");
+    }
+    assert_eq!(h.state().print_draft.orientation, Orientation::Portrait, "the choice is kept");
+}
+
 /// #5861: The print dialog supports all papers detected from the printer driver, matches custom
 /// page sizes against them, and imposes on the chosen dimensions.
 #[test]
