@@ -5045,14 +5045,32 @@ fn a_caption_without_a_font_or_a_reserve_takes_room_in_its_fields_font() {
 }
 
 /// A caption font that names only a size takes the rest, its weight, style and family, from
-/// its field's font (XFA 3.3, "Formatting Text That Appears as Fixed or Variable Content", p. 43).
+/// its field's font (XFA 3.3, "Formatting Text That Appears as Fixed or Variable Content", p. 43),
+/// but for the weight, which is then the font element's own default, `normal` (pp. 741-744).
 #[test]
-fn a_caption_font_naming_only_a_size_takes_the_fields_weight_style_and_family() {
+fn a_caption_font_naming_only_a_size_takes_the_fields_style_and_family_not_its_weight() {
     let items = positioned(
         r#"<field name="f" x="1in" y="0" w="5in" h="0.5in"><ui><textEdit/></ui><font typeface="Times New Roman" size="8pt" weight="bold" posture="italic"/><caption reserve="2in"><font size="12pt"/><value><text>Name:</text></value></caption></field>"#,
     );
     let face = items.iter().find_map(|i| if let Item::Text(s) = i { Some(s.face.clone()) } else { None }).expect("the caption");
-    assert_eq!((face.family, face.bold, face.italic, face.size), (crate::text::Family::Times, true, true, 12.0));
+    assert_eq!((face.family, face.bold, face.italic, face.size), (crate::text::Family::Times, false, true, 12.0));
+}
+
+/// A caption's rich text is drawn in the colour its style gives, in either CSS form, and what
+/// has none in the colour of the caption's font.
+#[test]
+fn a_rich_captions_colour_is_drawn() {
+    let grey = |style: &str| {
+        let items = positioned(&format!(
+            r#"<field name="f" x="1in" y="0" w="5in" h="0.5in"><ui><textEdit/></ui><caption reserve="2in"><font typeface="Arial"/><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p style="{style}">Name</p></body></exData></value></caption></field>"#
+        ));
+        items.iter().find_map(|i| if let Item::Text(s) = i { Some(s.face.color) } else { None }).expect("the caption")
+    };
+    let [r, g, b] = grey("color:#505050");
+    assert!(r > 0.0 && r < 1.0 && r == g && g == b);
+    assert_eq!(grey("color:#505050"), grey("color: rgb(80, 80, 80)"));
+    assert_eq!(grey(""), [0.0; 3]);
+    assert_eq!(grey("color:#5é"), [0.0; 3], "a colour that can't be read changes nothing");
 }
 
 /// A caption font that sets only the weight keeps its field's posture: bold from the caption,

@@ -562,11 +562,12 @@ fn parse_rich(body: XmlNode) -> RichText {
         italic: Option<bool>,
         underline: Option<bool>,
         size: Option<f64>,
+        color: Option<Color>,
         h_scale: Option<f64>,
         /// The `href` of the `<a>` the text is in.
         link: Option<std::sync::Arc<str>>,
     }
-    /// `base` with the CSS declarations in `css` applied: weight, style, underline, size and
+    /// `base` with the CSS declarations in `css` applied: weight, style, underline, size, color and
     /// `xfa-font-horizontal-scale`. Anything else is ignored.
     fn styled(base: &Style, css: Option<&str>) -> Style {
         let mut s = base.clone();
@@ -578,6 +579,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                 "font-style" => s.italic = Some(v == "italic" || v == "oblique"),
                 "text-decoration" => s.underline = Some(v.contains("underline")),
                 "font-size" => s.size = measure_css(v).filter(|x| *x > 0.0),
+                "color" => s.color = Color::parse_css(v).or(s.color),
                 "xfa-font-horizontal-scale" => s.h_scale = scale(v),
                 _ => {}
             }
@@ -607,6 +609,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                             italic: style.italic,
                             underline: style.underline,
                             size: style.size,
+                            color: style.color,
                             h_scale: style.h_scale,
                             embed: None,
                             link: style.link.clone(),
@@ -661,6 +664,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                                 italic: st.italic,
                                 underline: st.underline,
                                 size: st.size,
+                                color: st.color,
                                 h_scale: st.h_scale,
                                 embed: Some(e),
                                 link: st.link.clone(),
@@ -777,12 +781,14 @@ fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Capti
 /// black, not in the field's colour: "In the absence of a fill element the object is drawn
 /// without any fill, except for text which is drawn with a solid black fill" (XFA 3.3, the fill
 /// element). A `<fill>` with no `<color value>` (`<fill><linear/></fill>`, `<fill><color/></fill>`)
-/// names none either. What else that font leaves out (typeface, size, weight, …) is still the
-/// field's.
+/// names none either. Nor is such a caption bold because its field is: a `<font>` that gives no
+/// `weight` has the element's own, `normal` (XFA 3.3 pp. 741-744). What else that font leaves out
+/// (typeface, size, posture, …) is still the field's.
 fn parse_caption_font(n: Option<XmlNode>) -> FontSpec {
     let mut spec = parse_font(n);
-    if n.is_some() && spec.color.is_none() {
-        spec.color = Some(Color::BLACK);
+    if n.is_some() {
+        spec.color = spec.color.or(Some(Color::BLACK));
+        spec.bold = spec.bold.or(Some(false));
     }
     spec
 }

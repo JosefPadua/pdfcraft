@@ -92,6 +92,22 @@ impl Color {
         let c = |v: f64| if v.is_finite() { (v / 255.0).clamp(0.0, 1.0) } else { 0.0 };
         Some(Color([c(r), c(g), c(b)]))
     }
+
+    /// A rich text's CSS `color`: `#rrggbb`, `#rgb` or `rgb(r, g, b)`. `None` for anything else.
+    pub fn parse_css(s: &str) -> Option<Color> {
+        let s = s.trim();
+        if let Some(parts) = s.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
+            return Color::parse(parts);
+        }
+        let hex = s.strip_prefix('#').filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let v = u32::from_str_radix(hex, 16).ok()?;
+        let [r, g, b] = match hex.len() {
+            6 => [v >> 16, v >> 8 & 0xFF, v & 0xFF],
+            3 => [v >> 8, v >> 4 & 0xF, v & 0xF].map(|d| d * 17),
+            _ => return None,
+        };
+        Some(Color([r, g, b].map(|c| f64::from(c) / 255.0)))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -887,6 +903,7 @@ pub struct Run {
     pub italic: Option<bool>,
     pub underline: Option<bool>,
     pub size: Option<f64>,
+    pub color: Option<Color>,
     /// `xfa-font-horizontal-scale`, as a fraction.
     pub h_scale: Option<f64>,
     /// A floating field embedded in the text (`xfa:embed="#id"`), shown by its value.
