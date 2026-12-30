@@ -3,12 +3,13 @@
 
 use std::sync::Arc;
 
-use pdfcraft_cos::{Dict, Document, Object, Stream};
+use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_full};
+use pdfcraft_fonts::pdf::Metrics;
 
 use crate::fixtures::shell;
 use crate::layout::Item;
-use crate::template_of;
 use crate::text::Span;
+use crate::{render_into, template_of};
 
 const REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
@@ -120,4 +121,46 @@ fn text_is_as_wide_as_in_the_forms_font() {
     }
     let thai = "\u{0E01}";
     assert!((own.width(&format!("Titul{thai}")) - own.width("Titul") - plain.width(thai)).abs() < 1e-6);
+}
+
+/// The text of the page is written in the form's own program: no copy of it is embedded, any
+/// viewer reads the letters back through the font's `/ToUnicode`, and a character the program lacks
+/// is still drawn, after the text before it. Laying the form out again adds no font.
+#[test]
+fn text_is_drawn_in_the_forms_font() {
+    let text = "Příliš žluťoučký";
+    let mut doc = document(&form("Made Up", &format!("{text}e\u{30C}")), &[("MadeUp-Regular", REGULAR)]);
+    let streams = |doc: &Document| {
+        doc.scan_objects().filter(|(_, o)| matches!(o.as_ref(), Object::Stream(s) if s.decoded().is_ok_and(|d| d == REGULAR))).count()
+    };
+    let spans = spans(&doc);
+    assert_eq!((spans[0].text.as_str(), spans[1].text.as_str()), (text, "e\u{30C}"));
+    assert!((spans[1].x - spans[0].x - spans[0].face.width(text)).abs() < 1e-6);
+    assert!(spans[1].face.own_font().is_none());
+    render_into(&mut doc).unwrap();
+    let doc = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert_eq!(streams(&doc), 1);
+    let fonts = |doc: &Document| {
+        let acro = doc.dict(doc.dict(&Object::Ref(doc.root().unwrap())).unwrap().get(b"AcroForm").unwrap()).unwrap();
+        doc.dict(doc.dict(acro.get(b"DR").unwrap()).unwrap().get(b"Font").unwrap()).unwrap()
+    };
+    let composite = |doc: &Document| -> Vec<(Vec<u8>, Dict)> {
+        fonts(doc).iter().map(|(k, f)| (k.clone(), doc.dict(f).unwrap())).filter(|(_, f)| f.name(b"Subtype") == Some(b"Type0")).collect()
+    };
+    let [(name, font)] = composite(&doc).try_into().unwrap();
+    let metrics = Metrics::from_dict(&doc, &font);
+    let codes = metrics.encode(text).unwrap();
+    assert_eq!(metrics.decode(&codes), text);
+    let catalog = doc.dict(&Object::Ref(doc.root().unwrap())).unwrap();
+    let page = doc.dict(&doc.dict(catalog.get(b"Pages").unwrap()).unwrap().get(b"Kids").unwrap().as_array().unwrap()[0]).unwrap();
+    let Object::Stream(content) = &*doc.resolve(page.get(b"Contents").unwrap()) else { panic!("a content stream") };
+    let content = content.decoded().unwrap();
+    let has = |needle: &[u8]| content.windows(needle.len()).any(|w| w == needle);
+    assert!(has(&pdfcraft_fonts::literal(&codes)) && has(&[b"/", name.as_slice(), b" "].concat()));
+    let resources = doc.dict(page.get(b"Resources").unwrap()).unwrap();
+    assert!(doc.dict(resources.get(b"Font").unwrap()).unwrap().contains(&name));
+    let mut doc = doc;
+    let tpl = template_of(&doc).unwrap();
+    crate::rerender(&mut doc, &tpl).unwrap();
+    assert_eq!(composite(&doc).len(), 1);
 }

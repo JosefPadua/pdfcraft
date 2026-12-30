@@ -3,10 +3,11 @@
 //! streams are left empty here; the forms layer regenerates them from the field dictionaries.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
 use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
-use pdfcraft_fonts::{literal, win_ansi};
+use pdfcraft_fonts::{DocumentFont, literal, win_ansi};
 
 use crate::XfaError;
 use crate::layout::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, WidgetKind};
@@ -111,6 +112,11 @@ struct Emitter<'a> {
     /// The fields above the signature fields named by their SOM paths, by the path they name:
     /// each one's object and the fields it holds.
     nodes: HashMap<String, (ObjRef, Vec<ObjRef>)>,
+    /// The AcroForm's `/DR` fonts, with those written for the form's own programs.
+    dr_fonts: Dict,
+    /// The resource name of each of the form's own programs used; `None` for one that could not be
+    /// written, whose text the standard fonts draw.
+    own_fonts: Vec<(Arc<DocumentFont>, Option<String>)>,
 }
 
 /// A signature field of the file that has been signed.
@@ -256,8 +262,22 @@ impl FieldQueue {
 }
 
 impl Emitter<'_> {
-    fn da(face: &Face) -> Vec<u8> {
-        format!("/{} {} Tf {} rg", face.resource_name(), n(face.size), rgb(face.color)).into_bytes()
+    fn da(&mut self, face: &Face) -> Vec<u8> {
+        let name = self.own_font(face).unwrap_or_else(|| face.resource_name().to_string());
+        format!("/{name} {} Tf {} rg", n(face.size), rgb(face.color)).into_bytes()
+    }
+
+    /// The `/DR` resource that writes text in the form's own font for `face`, when it embeds one:
+    /// a composite font over that program, so the letters its own `/Encoding` leaves out (`č`) are
+    /// reached too. One an earlier layout wrote is used again.
+    fn own_font(&mut self, face: &Face) -> Option<String> {
+        let font = face.own_font()?;
+        if let Some((_, name)) = self.own_fonts.iter().find(|(f, _)| Arc::ptr_eq(f, font)) {
+            return name.clone();
+        }
+        let name = font.resource(self.doc, &mut self.dr_fonts).ok();
+        self.own_fonts.push((Arc::clone(font), name.clone()));
+        name
     }
 
     /// The field of radio group `group`, which button `w` is a kid of: the one an earlier button
@@ -281,7 +301,7 @@ impl Emitter<'_> {
         g.set(b"Ff".to_vec(), Object::Int((1 << 15) | (1 << 14) | required));
         g.set(b"T".to_vec(), Object::String(PdfString::text(group)));
         g.set(b"V".to_vec(), Object::name("Off"));
-        g.set(b"DA".to_vec(), Object::String(PdfString::literal(Self::da(&w.face))));
+        g.set(b"DA".to_vec(), Object::String(PdfString::literal(self.da(&w.face))));
         g.set(b"Kids".to_vec(), Object::Array(Vec::new()));
         let group_som = w.som.rsplit_once('.').map(|(g, _)| g.to_string()).unwrap_or_else(|| w.som.clone());
         g.set(SOM_KEY.to_vec(), Object::String(PdfString::text(&group_som)));
@@ -512,7 +532,7 @@ impl Emitter<'_> {
         d.set(b"F".to_vec(), Object::Int(flags));
         d.set(b"P".to_vec(), Object::Ref(page_ref));
         d.set(b"Rect".to_vec(), Object::Array([x0, y0, x1, y1].iter().map(|v| Object::Real(*v)).collect()));
-        d.set(b"DA".to_vec(), Object::String(PdfString::literal(Self::da(&w.face))));
+        d.set(b"DA".to_vec(), Object::String(PdfString::literal(self.da(&w.face))));
         if let Some(t) = &w.tooltip {
             d.set(b"TU".to_vec(), Object::String(PdfString::text(t)));
         }
@@ -744,6 +764,7 @@ impl Emitter<'_> {
         let mut shaped: BTreeMap<usize, Vec<Piece>> = BTreeMap::new();
         for (i, step) in steps.iter().enumerate() {
             if let Some(Item::Text(s)) = step.item().map(bare)
+                && self.own_font(&s.face).is_none()
                 && let Some(pieces) = shaped_pieces(&s.text)
             {
                 shaped.insert(i, pieces);
@@ -770,6 +791,7 @@ impl Emitter<'_> {
         let page_ref = self.doc.add(Object::Dict(Dict::new()));
         let mut content: Vec<u8> = Vec::new();
         let mut fonts: BTreeMap<&'static str, &'static str> = BTreeMap::new();
+        let mut own_fonts = Dict::new();
         let mut xobjects = Dict::new();
         let mut annots = Vec::new();
         let h = page.height;
@@ -861,7 +883,11 @@ impl Emitter<'_> {
                     // from the Thai and Inter faces: what none draws is shown as `?` and reported
                     // once (the layout goes on), never silently.
                     let pieces = pieces_of.get(&i);
-                    if let Some(c) = undrawable(s, pieces) {
+                    // Or in the form's own font, which has every character of the span.
+                    let own = self.own_font(&s.face).and_then(|name| Some((name, s.face.own_font()?.encode(&s.text)?)));
+                    if own.is_none()
+                        && let Some(c) = undrawable(s, pieces)
+                    {
                         const PREFIX: &str = "some of the form's text has characters the standard fonts can't draw";
                         if !self.warnings.iter().any(|w| w.starts_with(PREFIX)) {
                             self.warnings.push(format!(
@@ -871,9 +897,16 @@ impl Emitter<'_> {
                             ));
                         }
                     }
-                    let name = s.face.resource_name();
-                    fonts.insert(name, s.face.family.base_font(s.face.bold, s.face.italic));
-                    write_text(&mut content, s, name, pieces, &shaped, h);
+                    if let Some((name, codes)) = own {
+                        write_line(&mut content, s, &name, &codes, h);
+                        if let Some(font) = self.dr_fonts.get(name.as_bytes()) {
+                            own_fonts.set(name.into_bytes(), font.clone());
+                        }
+                    } else {
+                        let name = s.face.resource_name();
+                        fonts.insert(name, s.face.family.base_font(s.face.bold, s.face.italic));
+                        write_text(&mut content, s, name, pieces, &shaped, h);
+                    }
                     if let Some(r) = self.text_link(s, h, page_ref, &mut last_link, turn)? {
                         // A link works only where its text shows: one in print-only text is
                         // NoView (32), so it can't be clicked on screen, and one in screen-only
@@ -908,7 +941,7 @@ impl Emitter<'_> {
         for (name, base) in fonts {
             font_dict.set(name.as_bytes().to_vec(), standard_font(base));
         }
-        for (name, font) in shaped_fonts.iter() {
+        for (name, font) in shaped_fonts.iter().chain(own_fonts.iter()) {
             font_dict.set(name.clone(), font.clone());
         }
         let mut res = Dict::new();
@@ -1070,13 +1103,10 @@ fn undrawable(s: &Span, pieces: Option<&Vec<Piece>>) -> Option<char> {
 /// Write span `s` (on a page `h` tall) in its standard font, resource `name`; with `pieces`, what
 /// that font lacks in the shaped fonts.
 fn write_text(content: &mut Vec<u8>, s: &Span, name: &str, pieces: Option<&Vec<Piece>>, shaped: &ShapedFonts, h: f64) {
-    // Horizontal scaling is text state, which outlives the text object: a condensed span gets a
-    // graphics state of its own, so the next isn't.
-    let scaled = (s.face.h_scale - 1.0).abs() > 1e-6;
     if let Some(pieces) = pieces {
         // Each piece is placed with its own `Tm`, which `Tz` doesn't scale: a condensed span is
         // scaled about its start instead.
-        let (open, close) = if scaled {
+        let (open, close) = if is_scaled(s) {
             (format!("q {} 0 0 1 {} 0 cm BT", n(s.face.h_scale), n(s.x * (1.0 - s.face.h_scale))), "ET Q")
         } else {
             ("BT".to_string(), "ET")
@@ -1088,9 +1118,21 @@ fn write_text(content: &mut Vec<u8>, s: &Span, name: &str, pieces: Option<&Vec<P
         content.extend_from_slice(format!("{close}\n").as_bytes());
         return;
     }
-    let (open, tz, close) = if scaled { ("q BT", format!(" {} Tz", n(s.face.h_scale * 100.0)), " ET Q") } else { ("BT", String::new(), " ET") };
+    write_line(content, s, name, &win_ansi(&s.text), h);
+}
+
+/// Whether `s` has a horizontal scale.
+fn is_scaled(s: &Span) -> bool {
+    (s.face.h_scale - 1.0).abs() > 1e-6
+}
+
+/// Write span `s` (on a page `h` tall) as the string `codes` of font resource `name`.
+fn write_line(content: &mut Vec<u8>, s: &Span, name: &str, codes: &[u8], h: f64) {
+    // Horizontal scaling is text state, which outlives the text object: a condensed span gets a
+    // graphics state of its own, so the next isn't.
+    let (open, tz, close) = if is_scaled(s) { ("q BT", format!(" {} Tz", n(s.face.h_scale * 100.0)), " ET Q") } else { ("BT", String::new(), " ET") };
     content.extend(format!("{open} /{name} {} Tf {} rg{tz} 1 0 0 1 {} {} Tm ", n(s.face.size), rgb(s.face.color), n(s.x), n(h - s.baseline)).bytes());
-    content.extend(literal(&win_ansi(&s.text)));
+    content.extend(literal(codes));
     content.extend_from_slice(format!(" Tj{close}\n").as_bytes());
 }
 
@@ -1276,6 +1318,12 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     };
     let (signed, taken) = existing_fields(doc, &catalog);
     let groups = earlier_groups(doc, &catalog);
+    let dr_fonts = catalog
+        .get(b"AcroForm")
+        .and_then(|a| doc.dict(a))
+        .and_then(|a| doc.dict(a.get(b"DR")?))
+        .and_then(|dr| doc.dict(dr.get(b"Font")?))
+        .unwrap_or_default();
     let mut em = Emitter {
         doc,
         images,
@@ -1289,6 +1337,8 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
         used: [false; 2],
         taken,
         nodes: HashMap::new(),
+        dr_fonts,
+        own_fonts: Vec::new(),
     };
     // Every name a field of this pass takes at the top, wherever and in whatever order it is
     // written: a signature field named by its SOM path must not repeat one.
@@ -1316,7 +1366,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     for (node, kids) in nodes {
         em.doc.update_dict(node, |d| d.set(b"Kids".to_vec(), Object::Array(kids.iter().map(|r| Object::Ref(*r)).collect())))?;
     }
-    let Emitter { doc, fields, field_count, mut warnings, groups, used, .. } = em;
+    let Emitter { doc, fields, field_count, mut warnings, groups, used, dr_fonts: with_own, own_fonts, .. } = em;
     kept_widgets.restore(doc, &kids, &mut warnings)?;
     let drawn: Vec<ObjRef> = groups.iter().zip(used).filter(|(_, u)| *u).filter_map(|(g, _)| *g).collect();
     if !drawn.is_empty() {
@@ -1353,6 +1403,11 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
     acro.set(b"Fields".to_vec(), Object::Array(all));
     let mut dr = acro.get(b"DR").map(|d| doc.resolve(d)).and_then(|d| d.as_dict().cloned()).unwrap_or_default();
     let mut dr_fonts = dr.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    for name in own_fonts.iter().filter_map(|(_, name)| name.as_ref()) {
+        if let Some(font) = with_own.get(name.as_bytes()) {
+            dr_fonts.set(name.as_bytes().to_vec(), font.clone());
+        }
+    }
     for (name, base) in all_faces() {
         if !dr_fonts.contains(name.as_bytes()) {
             dr_fonts.set(name.as_bytes().to_vec(), standard_font(base));
@@ -1959,6 +2014,8 @@ mod tests {
             used: [false; 2],
             taken: Default::default(),
             nodes: HashMap::new(),
+            dr_fonts: Dict::new(),
+            own_fonts: Vec::new(),
         };
         let png = crate::fixtures::tiny_png();
         let picture = |i: u32| [png.clone(), i.to_be_bytes().to_vec()].concat();
