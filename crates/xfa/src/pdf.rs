@@ -316,7 +316,11 @@ impl Emitter<'_> {
                 if w.no_scroll {
                     ff |= 1 << 23;
                 }
-                if let Some(m) = w.max_chars {
+                // Comb (Table 228): the field is as many cells as its MaxLen.
+                if w.comb.is_some() {
+                    ff |= 1 << 24;
+                }
+                if let Some(m) = w.comb.or(w.max_chars) {
                     d.set(b"MaxLen".to_vec(), Object::Int(m.min(100_000) as i64));
                 }
                 let q = match w.h_align {

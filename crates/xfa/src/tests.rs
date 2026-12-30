@@ -1373,6 +1373,47 @@ fn fields_that_dont_scroll_are_written_with_do_not_scroll() {
     assert_eq!(no_scroll, expected);
 }
 
+/// The widget dictionaries `xdp` is laid out to (a radio group's buttons too), by the last step of
+/// their SOM path.
+fn widget_dicts(xdp: &str) -> std::collections::BTreeMap<String, pdfcraft_cos::Dict> {
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    render_into(&mut doc).unwrap();
+    let catalog = doc.get(doc.root().unwrap());
+    let acro = doc.resolve(catalog.as_dict().unwrap().get(b"AcroForm").unwrap());
+    let mut todo = doc.resolve(acro.as_dict().unwrap().get(b"Fields").unwrap()).as_array().unwrap().clone();
+    let mut out = std::collections::BTreeMap::new();
+    while let Some(o) = todo.pop() {
+        let d = doc.resolve(&o).as_dict().unwrap().clone();
+        if let Some(kids) = d.get(b"Kids").map(|k| doc.resolve(k)) {
+            todo.extend(kids.as_array().unwrap().iter().cloned());
+            continue;
+        }
+        let som = d.get(SOM_KEY).and_then(Object::as_string).map(|s| s.to_text()).unwrap_or_default();
+        out.insert(som.rsplit('.').next().unwrap_or_default().split('[').next().unwrap_or_default().to_string(), d);
+    }
+    out
+}
+
+/// A one-line field with a `<comb>` is written as a comb field of that many cells, or of as many as
+/// its text may have characters when the comb gives no number; the forms layer then draws the
+/// cells. A field of several lines can't be one (ISO 32000-2 Table 228).
+#[test]
+fn a_comb_is_written_as_a_comb_field_of_its_cells() {
+    let field = |name: &str, ui: &str, value: &str| format!(r#"<field name="{name}" w="2in" h="0.4in"><ui>{ui}</ui><value>{value}</value></field>"#);
+    let body = [
+        field("cells", r#"<textEdit><comb numberOfCells="8"/></textEdit>"#, r#"<text maxChars="20"/>"#),
+        field("chars", "<textEdit><comb/></textEdit>", r#"<text maxChars="6"/>"#),
+        field("endless", "<textEdit><comb/></textEdit>", "<text/>"),
+        field("lines", r#"<textEdit multiLine="1"><comb numberOfCells="8"/></textEdit>"#, "<text/>"),
+        field("plain", "<textEdit/>", r#"<text maxChars="8"/>"#),
+    ]
+    .concat();
+    let fields = widget_dicts(&one_area_form(r#"layout="tb""#, &body));
+    let cells = |name: &str| fields[name].int(b"MaxLen").filter(|_| fields[name].int(b"Ff").unwrap_or(0) & (1 << 24) != 0);
+    assert_eq!((cells("cells"), cells("chars")), (Some(8), Some(6)));
+    assert_eq!((cells("endless"), cells("lines"), cells("plain")), (None, None, None));
+}
+
 /// A check box or radio button laid out from a round check button (`shape="round"`) carries
 /// `ROUND_KEY`, so the forms layer draws its background and border round; a square one (the
 /// default) doesn't.

@@ -334,6 +334,7 @@ impl Layouter<'_> {
             action,
             items,
             no_scroll: f.no_scroll,
+            comb: f.comb,
             display_date,
             // `push` sets where it shows.
             views: Views::ALL,

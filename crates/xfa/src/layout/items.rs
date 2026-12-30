@@ -153,6 +153,8 @@ pub struct Widget {
     pub items: Vec<String>,
     /// A text field that doesn't scroll: it takes no more text than it shows (`DoNotScroll`).
     pub no_scroll: bool,
+    /// A text field divided into this many equal cells, one character in each (`Comb`).
+    pub comb: Option<usize>,
     /// Date and time fields: the Acrobat pattern of the display picture (`<format><picture>`), how
     /// the value shows when it isn't being typed in. `None`: as the edit pattern writes it.
     pub display_date: Option<String>,

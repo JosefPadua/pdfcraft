@@ -868,6 +868,12 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         _ => ChoiceList::default(),
     };
     let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
+    let comb = ui_el
+        .filter(|_| !multiline && matches!(kind, Ui::TextEdit | Ui::NumericEdit))
+        .and_then(|e| child(e, "comb"))
+        // Without a number of cells (0, the default) there are as many as the text may have
+        // characters (XFA 3.3 p. 657).
+        .and_then(|c| c.attribute("numberOfCells").and_then(|v| v.trim().parse::<usize>().ok()).filter(|v| *v > 0).or(max_chars));
     let validate_el = child(n, "validate");
     let validate_message = validate_el
         .and_then(|v| child(v, "message"))
@@ -884,6 +890,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
+        comb,
         caption: parse_caption(child(n, "caption"), warnings),
         value: parse_value(value_el, warnings),
         items,
