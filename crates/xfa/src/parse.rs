@@ -185,13 +185,14 @@ pub(crate) fn drawn_side(listed: usize, index: usize) -> Option<usize> {
 
 /// The `<corner>` children of a border or rectangle, top-left, top-right, bottom-right then
 /// bottom-left, the ones not listed drawn as [`drawn_side`] picks, as edges are. Without any,
-/// the corners are square.
+/// the corners are square, and so is one that doesn't ask to be round, whatever its radius:
+/// `join` is `square` unless it says `round` (XFA 3.3 p. 663).
 fn parse_corners(n: XmlNode) -> [Corner; 4] {
     let given: Vec<Corner> = children(n, "corner")
         .take(4)
         .map(|c| Corner {
             presence: Presence::parse(c.attribute("presence")),
-            radius: attr_measure(c, "radius").filter(|r| r.is_finite()).unwrap_or(0.0).max(0.0),
+            radius: Some(c).filter(|c| c.attribute("join") == Some("round")).and_then(|c| attr_measure(c, "radius")).unwrap_or(0.0).max(0.0),
             inverted: c.attribute("inverted") == Some("1"),
         })
         .collect();

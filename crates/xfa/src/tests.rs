@@ -3675,13 +3675,13 @@ fn rounded_corners_make_a_border_one_rounded_shape() {
         format!(r#"<draw name="{name}" x="0in" y="{y}in" w="2in" h="1in"><value><text>{name}</text></value>{border}</draw>"#)
     };
     let body = [
-        draw("round", 0.0, r#"<border><edge thickness="1pt"><color value="255,0,0"/></edge><corner radius="0.25in"/><fill><color value="230,230,230"/></fill></border>"#),
-        draw("mixed", 1.2, r#"<border><edge/><corner radius="0.1in"/><corner radius="0.2in" inverted="1"/></border>"#),
-        draw("huge", 2.4, r#"<border><edge/><corner radius="3in"/></border>"#),
-        draw("hiddenCorner", 3.6, r#"<border><edge/><corner radius="0.25in" presence="hidden"/></border>"#),
-        draw("unlikeEdges", 4.8, r#"<border><edge/><edge presence="hidden"/><corner radius="0.25in"/></border>"#),
-        draw("fillOnly", 6.0, r#"<border><edge presence="hidden"/><corner radius="0.25in"/><fill><color value="200,200,200"/></fill></border>"#),
-        r#"<draw name="shape" x="0in" y="7.2in" w="2in" h="1in"><value><rectangle><edge thickness="0.5pt"/><corner radius="5.08mm"/></rectangle></value></draw>"#.to_string(),
+        draw("round", 0.0, r#"<border><edge thickness="1pt"><color value="255,0,0"/></edge><corner join="round" radius="0.25in"/><fill><color value="230,230,230"/></fill></border>"#),
+        draw("mixed", 1.2, r#"<border><edge/><corner join="round" radius="0.1in"/><corner join="round" radius="0.2in" inverted="1"/></border>"#),
+        draw("huge", 2.4, r#"<border><edge/><corner join="round" radius="3in"/></border>"#),
+        draw("hiddenCorner", 3.6, r#"<border><edge/><corner join="round" radius="0.25in" presence="hidden"/></border>"#),
+        draw("unlikeEdges", 4.8, r#"<border><edge/><edge presence="hidden"/><corner join="round" radius="0.25in"/></border>"#),
+        draw("fillOnly", 6.0, r#"<border><edge presence="hidden"/><corner join="round" radius="0.25in"/><fill><color value="200,200,200"/></fill></border>"#),
+        r#"<draw name="shape" x="0in" y="7.2in" w="2in" h="1in"><value><rectangle><edge thickness="0.5pt"/><corner join="round" radius="5.08mm"/></rectangle></value></draw>"#.to_string(),
     ]
     .concat();
     let form = layout_xml(&one_area_form(r#"layout="tb""#, &format!(r#"<subform name="body" layout="position" w="7.5in" h="9in">{body}</subform>"#)))
@@ -3724,11 +3724,11 @@ fn corners_not_listed_follow_the_edge_pattern() {
         let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
         rounded(&form.pages[0]).first().map(|r| r.radii)
     };
-    let (round, square) = (r#"<corner radius="0.25in"/>"#, r#"<corner/>"#);
+    let (round, square) = (r#"<corner join="round" radius="0.25in"/>"#, r#"<corner/>"#);
     assert_eq!(radii(&format!("{round}{square}")), Some([18.0, 0.0, 18.0, 0.0]), "round top-left and bottom-right");
     assert_eq!(radii(&format!("{square}{round}")), Some([0.0, 18.0, 0.0, 18.0]));
     assert_eq!(
-        radii(r#"<corner radius="5pt"/><corner radius="10pt"/><corner radius="15pt"/>"#),
+        radii(r#"<corner join="round" radius="5pt"/><corner join="round" radius="10pt"/><corner join="round" radius="15pt"/>"#),
         Some([5.0, 10.0, 15.0, 10.0]),
         "the second serves the bottom-left"
     );
@@ -3739,12 +3739,25 @@ fn corners_not_listed_follow_the_edge_pattern() {
     assert_eq!(crate::parse::drawn_side(0, 2), None);
 }
 
+/// A corner that gives a radius but no `join` is square: that is the default join (XFA 3.3
+/// p. 663), and only `round` curves the box.
+#[test]
+fn a_corner_is_round_only_when_its_join_says_so() {
+    let curves = |join: &str| {
+        let shape =
+            format!(r#"<draw x="0in" y="0in" w="2in" h="1in"><value><rectangle><edge/><corner{join} radius="5.08mm"/></rectangle></value></draw>"#);
+        positioned(&shape).iter().any(|i| matches!(i, Item::Rounded(_)))
+    };
+    assert!(curves(r#" join="round""#));
+    assert!(!curves("") && !curves(r#" join="square""#));
+}
+
 /// A rounded box a page break cuts keeps its rounded corners on each page, square where it was
 /// cut, and its edge stops there instead of closing across the cut.
 #[test]
 fn a_rounded_box_cut_by_a_page_break_keeps_its_corners_on_each_page() {
     // A 12-inch box in a 10-inch content area: it is cut at the area's bottom.
-    let body = r#"<subform name="body" layout="tb" w="7.5in"><subform name="tall" layout="position" w="7.5in" h="12in"><border><edge/><corner radius="0.25in"/></border><draw name="note" x="0in" y="0in" w="2in" h="0.3in"><value><text>Note</text></value></draw></subform></subform>"#;
+    let body = r#"<subform name="body" layout="tb" w="7.5in"><subform name="tall" layout="position" w="7.5in" h="12in"><border><edge/><corner join="round" radius="0.25in"/></border><draw name="note" x="0in" y="0in" w="2in" h="0.3in"><value><text>Note</text></value></draw></subform></subform>"#;
     let form = layout_xml(&one_area_form(r#"layout="tb""#, body)).unwrap();
     assert_eq!(form.pages.len(), 2);
     let (first, last) = (rounded(&form.pages[0]), rounded(&form.pages[1]));
@@ -8083,7 +8096,7 @@ fn text_pictures_and_borders_turn_with_their_draw() {
         (picture, " Do "),
         (r#"<draw x="1in" y="1in" w="2in" h="0.5in" rotate="90"><value><rectangle><edge thickness="1pt"/></rectangle></value></draw>"#.to_string(), " l S"),
         (
-            r#"<draw x="1in" y="1in" w="2in" h="0.5in" rotate="90"><value><rectangle><edge thickness="1pt"/><corner radius="5pt"/></rectangle></value></draw>"#.to_string(),
+            r#"<draw x="1in" y="1in" w="2in" h="0.5in" rotate="90"><value><rectangle><edge thickness="1pt"/><corner join="round" radius="5pt"/></rectangle></value></draw>"#.to_string(),
             " c",
         ),
         (r#"<draw x="1in" y="1in" w="2in" h="0.5in" rotate="90"><border><fill><color value="255,0,0"/></fill></border><value><text>x</text></value></draw>"#.to_string(), " re f"),
