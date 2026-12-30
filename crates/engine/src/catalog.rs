@@ -12,7 +12,7 @@
 pub enum Availability {
     /// Works in this build.
     Ready,
-    /// Planned; ships in the named milestone.
+    /// Planned; ships in the named milestone, an internal name the UI does not show.
     Planned(&'static str),
     /// Cloud-only in Acrobat; PdfCraft offers an optional pluggable provider instead.
     Provider,
@@ -45,6 +45,7 @@ pub struct ToolGroup {
     /// Icon tint, as Acrobat colour-codes its tool families.
     pub hue: [u8; 3],
     pub badge: Option<&'static str>,
+    /// `Ready` as soon as one of its items is; an item that is not says so on its own row.
     pub availability: Availability,
     pub sections: &'static [ToolSection],
 }
@@ -124,7 +125,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         icon: "file-pen-line",
         hue: PINK,
         badge: None,
-        availability: Planned("M7"),
+        availability: Ready,
         sections: &[
             ToolSection {
                 title: "Modify page",
@@ -279,7 +280,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         icon: "shield-check",
         hue: BLUE,
         badge: None,
-        availability: Planned("M8"),
+        availability: Ready,
         sections: &[
             ToolSection {
                 title: "Protect",
@@ -405,7 +406,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         icon: "printer",
         hue: PURPLE,
         badge: None,
-        availability: Planned("M11"),
+        availability: Ready,
         sections: &[ToolSection {
             title: "Print production",
             items: &[
@@ -580,6 +581,14 @@ mod tests {
         for g in TOOL_GROUPS {
             assert!(seen.insert(g.id), "duplicate group id {}", g.id);
             assert!(g.sections.iter().any(|s| !s.items.is_empty()), "{} has no items", g.id);
+        }
+    }
+
+    #[test]
+    fn a_group_is_ready_exactly_when_one_of_its_items_is() {
+        for g in TOOL_GROUPS {
+            let works = g.sections.iter().flat_map(|s| s.items).any(|i| i.availability == Ready);
+            assert_eq!(g.availability == Ready, works, "{}", g.id);
         }
     }
 

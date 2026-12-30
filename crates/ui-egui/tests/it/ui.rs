@@ -780,6 +780,16 @@ fn expanded_all_tools_lists_every_tool_by_category_and_searches() {
             g.label
         );
     }
+    // A planned tool says it is coming soon, and nothing names its internal milestone.
+    let painted: Vec<String> = painted_texts_deep(&h).into_iter().map(|(text, ..)| text).collect();
+    let mut planned = 0;
+    for g in pdfcraft_engine::catalog::TOOL_GROUPS {
+        if let pdfcraft_engine::catalog::Availability::Planned(milestone) = g.availability {
+            planned += 1;
+            assert!(!painted.iter().any(|text| text.contains(milestone)), "{milestone} is an internal name");
+        }
+    }
+    assert_eq!(painted.iter().filter(|text| *text == "Coming soon").count(), planned, "each planned tool is marked, and no other");
     // An item name finds its tool; the other categories drop out.
     h.state_mut().all_tools_query = "rotate".into();
     h.run_steps(3);
