@@ -7,7 +7,7 @@
 use craft::print::ui::PrintSection;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, WrapWidth, clicked};
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -106,12 +106,12 @@ fn unit_kind(unit: Unit) -> UnitKind {
     }
 }
 
-/// A row of push buttons; a press files its id as the dialog's action. Each button is the id, its caption, whether it is
-/// enabled and its tooltip.
+/// A row of push buttons, on as many lines as the column needs; a press files its id as the dialog's action. Each button
+/// is the id, its caption, whether it is enabled and its tooltip.
 fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, Option<Label>)>) -> Param {
     Param::custom(key, label, move |ui, _, cx| {
         let mut last = None;
-        Row::new().show(ui, |ui, _| {
+        Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
             for (id, text, enabled, tip) in &buttons {
                 let mut button = Button::new(text.clone()).enabled(*enabled).id_salt(*id);
                 if let Some(tip) = tip {
@@ -205,22 +205,29 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         paper = paper.disabled_option("detecting", lbl(tl!("The printer's paper sizes are still being read")));
     }
     let browser = d.printer.as_deref() == Some(crate::web_print::BROWSER_PRINTER);
-    let has_printer = d.printer.is_some() && !browser;
-    let page_setup_tip = if spool::HAS_PRINTER_PREFERENCES {
-        tl!("Selects paper size and orientation from the printer driver. For paper tray, print quality or other driver defaults, use Properties…")
+    let no_page_setup = if d.printer.is_none() {
+        Some(tl!("Save as PDF has no printer settings."))
     } else {
-        tl!("Page setup dialog is not available on this system.")
+        (browser || !spool::HAS_PRINTER_PREFERENCES).then(|| tl!("Page setup dialog is not available on this system."))
     };
+    let page_setup_tip = no_page_setup.unwrap_or_else(|| {
+        tl!("Selects paper size and orientation from the printer driver. For paper tray, print quality or other driver defaults, use Properties…")
+    });
     let mut buttons = vec![("custom", lbl(tl!("Custom…")), true, Some(lbl(tl!("Add a paper size of your own to the list"))))];
     if d.paper_is_custom() {
         buttons.push(("paper.remove", lbl(tl!("Remove")), true, Some(lbl(tl!("Take this paper size off the list")))));
     }
-    buttons.push(("paper.setup", lbl(tl!("Page Setup…")), has_printer && spool::HAS_PRINTER_PREFERENCES, Some(lbl(page_setup_tip))));
+    buttons.push(("paper.setup", lbl(tl!("Page Setup…")), no_page_setup.is_none(), Some(lbl(page_setup_tip))));
     let source = sizes.get(d.current_page).copied();
+    let mut no_match = None;
     if let Some(source) = source {
-        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
+        no_match = d.matching_paper(source).is_none().then(|| tl!("This page isn't the size of any standard or printer paper."));
+        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), no_match.is_none(), no_match.map(lbl)));
     }
     let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
+    // A dimmed button takes no keyboard focus, so its tooltip alone would leave the reason to the mouse.
+    params.extend(no_page_setup.map(|why| note("note.page_setup", why)));
+    params.extend(no_match.map(|why| note("note.paper_match", why)));
 
     let sides = (0.0, crate::print_paper::MAX_SIDE * units.per_point());
     let kind = unit_kind(units);

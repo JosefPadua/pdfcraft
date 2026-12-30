@@ -982,6 +982,25 @@ fn custom_page_cannot_silently_match_a_standard_paper() {
     assert_eq!(h.state().print_draft.size, before.size);
 }
 
+/// A dimmed button can't be reached with the keyboard, so why it is dimmed stands in the dialog, and only then.
+#[test]
+fn a_dimmed_paper_button_says_why() {
+    let mut h = harness();
+    h.open();
+    h.pick(None);
+    let dimmed = |h: &Rig, name: &str| h.get_by_role_and_label(Role::Button, name).accesskit_node().is_disabled();
+    let says = |h: &Rig, why: &str| h.query_by_label_contains(why).is_some();
+    assert!(dimmed(&h, "Page Setup…") && says(&h, "Save as PDF has no printer settings"));
+    // The 300 x 400 pt fixture is not a standard sheet.
+    assert!(dimmed(&h, "Match page at 100%") && says(&h, "size of any standard or printer paper"));
+    let letter = h.state().session.create_blank(612.0, 792.0, 1).unwrap();
+    h.close();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "letter.pdf", None, letter.as_ref().clone()).unwrap();
+    h.open();
+    assert!(!dimmed(&h, "Match page at 100%") && !says(&h, "size of any standard or printer paper"));
+}
+
 /// The key of the note that points a driver without two-sided settings to its Properties.
 const TWO_SIDED_NOTE: &str = "note.duplex";
 
