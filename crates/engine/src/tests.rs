@@ -11122,6 +11122,36 @@ fn xfa_values_an_earlier_version_misplaced_are_shown_and_moved() {
     assert_eq!(values(&s, again), [pair("court", "Brno"), pair("surname", ""), pair("add", "")]);
 }
 
+/// The group an earlier version put a value in, named after a subform that is no node of the form's data, is taken out of
+/// the saved data with the value moved: while it is there another viewer binds the field to it and shows it empty.
+#[test]
+fn xfa_groups_an_earlier_version_added_are_taken_out_of_the_data() {
+    let xdp = r#"<?xml version="1.0" encoding="UTF-8"?><xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="company" layout="tb"><bind match="dataRef" ref="$.company"/><subform name="id_part" layout="tb"><field name="number" w="2in" h="0.3in"><bind match="dataRef" ref="$.number"/><ui><textEdit/></ui></field></subform></subform>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data><dd:dataDescription xmlns:dd="http://ns.adobe.com/data-description/" dd:name="form"><form><company><number/></company></form></dd:dataDescription></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let path = |names: &[&str]| names.iter().map(|n| (n.to_string(), 0)).collect::<Vec<_>>();
+    let blank = s.open("blank.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let laid_out = s.save_bytes(blank).unwrap();
+    // The value where an earlier version put it; and as one that only emptied that place left it.
+    for (old, new) in [("123", ""), ("", "123")] {
+        let mut cos = pdfcraft_cos::Document::open(laid_out.to_vec().into()).unwrap();
+        let mut ops = vec![pdfcraft_xfa::DataOp::Instances { parent: path(&["form", "company", "id_part"]), name: "number".into(), count: 1 }];
+        for (names, text) in [(vec!["form", "company", "id_part", "number"], old), (vec!["form", "company", "number"], new)] {
+            ops.push(pdfcraft_xfa::DataOp::Value { path: path(&names), text: text.into() });
+        }
+        pdfcraft_xfa::write_data_ops(&mut cos, &ops, None).unwrap();
+        let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
+        let id = s.open("older.pdf", None, Arc::new(bytes), None).expect("opens");
+        let saved = s.save_bytes(id).unwrap();
+        let cos = pdfcraft_cos::Document::open(saved.to_vec().into()).unwrap();
+        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+        assert_eq!(data.value_at(&path(&["form", "company", "number"])).as_deref(), Some("123"), "{old:?}");
+        assert!(data.value_at(&path(&["form", "company", "id_part"])).is_none(), "{old:?}: {data:?}");
+    }
+}
+
 /// Earlier versions gave a list's change script the saved value where it compares the text shown, so the section that
 /// carries the pick into the data was never added. Opened, such a file gets what picking the entry gives now. One whose
 /// section of the data holds something else is left alone: its scripts would take that away.

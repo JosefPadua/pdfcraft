@@ -98,9 +98,10 @@ pub(crate) fn xml_nesting_depth(text: &str) -> usize {
 pub use data::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
 pub use data::{
     DataNode, DataOp, DataPath, DatasetsWrite, FieldData, FieldDatum, SwitchedSection, add_data_instances, binds_elsewhere, build_data,
-    clear_password_values, data_path, has_password_values, is_kept_apart, iso_to_pattern, misplaced_values, parse_datasets, pattern_to_iso,
-    radio_dataset_value, radio_state_for_item, read_values, read_values_with, remove_data_instance, same_template_object, som_to_path,
-    switched_section, values_by_name, with_kept_apart, write_data_ops, write_data_value, write_datasets, write_datasets_reusing, write_datasets_with,
+    clear_password_values, data_path, has_password_values, is_kept_apart, iso_to_pattern, leftover_nodes, misplaced_values, parse_datasets,
+    pattern_to_iso, radio_dataset_value, radio_state_for_item, read_values, read_values_with, remove_data_instance, same_template_object,
+    som_to_path, switched_section, values_by_name, with_kept_apart, write_data_ops, write_data_value, write_datasets, write_datasets_reusing,
+    write_datasets_with,
 };
 pub use layout::{Action, BorderShape, Form, Item, MAX_PAGES, Page, Widget, WidgetKind, formatted_value, layout};
 pub use packets::{Encoding, Packets, decode as decode_packet, encode as encode_packet, read_packets};

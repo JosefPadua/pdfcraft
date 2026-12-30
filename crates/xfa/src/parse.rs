@@ -1496,12 +1496,14 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
         explicit_binds: false,
+        described_paths: Default::default(),
         counts: Default::default(),
         cache: Default::default(),
     };
     crate::model::mark_switched(&mut tpl);
     if let Some(shape) = crate::data::described_data(root) {
         crate::data::mark_undescribed(&mut tpl, &shape);
+        tpl.described_paths = shape.paths();
     }
     crate::data::mark_bindings(&mut tpl);
     crate::data::number_star_refs(&mut tpl);

@@ -917,6 +917,50 @@ fn values_written_by_name_are_found_in_every_row() {
     assert_eq!(found(true), [rows, vec![("form[0].note[0]".to_string(), "kept".to_string())]].concat());
 }
 
+/// What an earlier version left at the old names goes once its value is where the field binds, with the groups that
+/// leaves empty: another viewer binds the field to the old group while it is there. Values the data has nowhere else and
+/// the nodes objects bind to stay.
+#[test]
+fn old_nodes_are_taken_out_once_their_values_moved() {
+    let left = |data: &str| {
+        let xml = described(data);
+        let (tpl, _) = crate::parse(&xml).unwrap();
+        let mut data = crate::parse_datasets(&xml).unwrap();
+        let moved = crate::values_by_name(&tpl, &data, true);
+        for m in &moved {
+            data.apply(&crate::DataOp::Value { path: crate::data_path(&tpl, &m.som), text: m.text.clone() });
+            data.apply(&crate::DataOp::Value { path: m.from.clone(), text: String::new() });
+        }
+        let emptied: Vec<_> = moved.into_iter().map(|m| m.from).collect();
+        for path in crate::leftover_nodes(&tpl, &data, &emptied) {
+            data.apply(&crate::DataOp::Remove(path));
+        }
+        let at = |path: &[&str]| data.value_at(&path.iter().map(|n| (n.to_string(), 0)).collect::<Vec<_>>());
+        (at(&["form", "party", "number"]), at(&["form", "party", "company_id"]).is_some(), at(&["form", "party", "company_id", "number"]))
+    };
+    let some = |v: &str| Some(v.to_string());
+    let party = |inner: &str| format!("<form><party>{inner}</party></form>");
+    assert_eq!(left(&party("<company_id><number>123</number></company_id>")), (some("123"), false, None), "moved");
+    assert_eq!(left(&party("<company_id><number/></company_id><number>123</number>")), (some("123"), false, None), "emptied before");
+    assert_eq!(left(&party("<company_id><number>123</number></company_id><number>123</number>")), (some("123"), false, None), "twice");
+    let other = left(&party("<company_id><number>1</number></company_id><number>2</number>"));
+    assert_eq!(other, (some("2"), true, some("1")), "another value stays");
+    let more = left(&party("<company_id><number>1</number><extra>x</extra></company_id>"));
+    assert_eq!(more, (some("1"), true, None), "a group with something else in it stays");
+}
+
+/// A node the data description lists stays, emptied, though the field of its name binds to nothing.
+#[test]
+fn described_nodes_are_not_taken_out() {
+    let body = format!(r#"<field name="note" {TEXT}<bind match="none"/></field><field name="extra" {TEXT}<bind match="none"/></field>"#);
+    let datasets = r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><note/><extra/></form></xfa:data><dd:dataDescription xmlns:dd="http://ns.adobe.com/data-description/" dd:name="form"><form><note/></form></dd:dataDescription></xfa:datasets>"#;
+    let xml = xdp(&body, "");
+    let xml = format!("{}{datasets}</xdp:xdp>", &xml[..xml.find("<xfa:datasets").unwrap()]);
+    let (tpl, _) = crate::parse(&xml).unwrap();
+    let data = crate::parse_datasets(&xml).unwrap();
+    assert_eq!(crate::leftover_nodes(&tpl, &data, &[]), [vec![("form".to_string(), 0), ("extra".to_string(), 0)]]);
+}
+
 /// New nodes are written in the order the data description gives, with those a new group always has.
 #[test]
 fn new_data_follows_the_data_description() {

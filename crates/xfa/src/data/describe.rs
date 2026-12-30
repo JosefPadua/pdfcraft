@@ -27,6 +27,21 @@ impl Shape {
         self.children.iter().position(|c| c.name == name).unwrap_or(self.children.len())
     }
 
+    /// The names on the way to each node below this one.
+    pub(crate) fn paths(&self) -> std::collections::BTreeSet<Vec<String>> {
+        fn walk(s: &Shape, path: &mut Vec<String>, out: &mut std::collections::BTreeSet<Vec<String>>) {
+            for c in &s.children {
+                path.push(c.name.clone());
+                out.insert(path.clone());
+                walk(c, path, out);
+                path.pop();
+            }
+        }
+        let mut out = Default::default();
+        walk(self, &mut Vec::new(), &mut out);
+        out
+    }
+
     fn at(&self, path: &DataPath) -> Option<&Shape> {
         path.iter().try_fold(self, |s, (name, _)| s.child(name))
     }

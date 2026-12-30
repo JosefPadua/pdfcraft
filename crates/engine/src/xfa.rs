@@ -799,9 +799,11 @@ impl<'a, 'b> Runner<'a, 'b> {
                 lost.push(LostPick { som: m.som.clone(), saved: m.text.clone() });
             }
         }
+        let mut emptied = Vec::new();
         for m in misplaced {
             let to = pdfcraft_xfa::data_path(self.tpl, &m.som);
             self.write_value(&m.som, to, m.text);
+            emptied.push(m.from.clone());
             // Emptied where it was: cleared by the user, it must not come back from there.
             let clear = pdfcraft_xfa::DataOp::Value { path: m.from, text: String::new() };
             if let Some(data) = self.data.as_mut() {
@@ -809,6 +811,14 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             self.pending.push(clear);
             self.relayout_owed = true;
+        }
+        if let Some(data) = self.data.as_mut().filter(|_| ours) {
+            for path in pdfcraft_xfa::leftover_nodes(self.tpl, data, &emptied) {
+                let remove = pdfcraft_xfa::DataOp::Remove(path);
+                data.apply(&remove);
+                self.pending.push(remove);
+                self.relayout_owed = true;
+            }
         }
         if self.relayout_owed {
             self.invalidate();

@@ -873,15 +873,60 @@ pub fn misplaced_values(tpl: &Template, data: &DataNode) -> Vec<Misplaced> {
 /// another object binds to, values the data also holds where the object binds now, and, unless PdfCraft wrote the data
 /// (`ours`), what the object keeps apart from it: another program's data there is no value of the form.
 pub fn values_by_name(tpl: &Template, data: &DataNode, ours: bool) -> Vec<Misplaced> {
+    by_name(tpl, data, ours).moved
+}
+
+/// The nodes to take out of data PdfCraft wrote, once the values at `emptied` are where their fields bind: those, and the
+/// others an earlier version named after objects that bind elsewhere now, unless one holds a value the data doesn't also
+/// have where its object binds; then the groups that leaves with nothing in them. Emptied only, they would hide the value:
+/// another viewer binds a field to the group its container is named after when the data has one, and shows the field empty.
+/// Nodes an object binds to stay, and so do those the form's data description lists. In the order to remove them in, last first, so no removal renumbers a later one.
+pub fn leftover_nodes(tpl: &Template, data: &DataNode, emptied: &[DataPath]) -> Vec<DataPath> {
+    let ByName { stale, bound, .. } = by_name(tpl, data, true);
+    let stays = |path: &DataPath| {
+        let names: Vec<String> = path.iter().map(|(n, _)| n.clone()).collect();
+        bound.contains(&names) || tpl.described_paths.contains(&names)
+    };
+    let mut leaves: Vec<DataPath> = emptied.iter().chain(&stale).filter(|p| data.get(p).is_some() && !stays(p)).cloned().collect();
+    leaves.sort_unstable_by(|a, b| b.cmp(a));
+    leaves.dedup();
+    let mut left = data.clone();
+    let mut out = Vec::new();
+    for mut path in leaves {
+        loop {
+            left.apply(&super::DataOp::Remove(path.clone()));
+            out.push(path.clone());
+            path.pop();
+            let record = path.len() < 2 && path.first().is_none_or(|(n, _)| tpl.root.common.name.as_ref() == Some(n));
+            let empty = left.get(&path).is_some_and(|n| n.children.is_empty() && n.text.trim().is_empty());
+            if record || !empty || stays(&path) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// What [`by_name`] finds.
+struct ByName {
+    moved: Vec<Misplaced>,
+    /// The nodes with nothing the data doesn't also have where their objects bind now.
+    stale: Vec<DataPath>,
+    /// The names on the way to each node an object binds to.
+    bound: std::collections::HashSet<Vec<String>>,
+}
+
+fn by_name(tpl: &Template, data: &DataNode, ours: bool) -> ByName {
     /// The names on the way to a data node.
-    fn names(path: &DataPath) -> Vec<&str> {
-        path.iter().map(|(n, _)| n.as_str()).collect()
+    fn names(path: &DataPath) -> Vec<String> {
+        path.iter().map(|(n, _)| n.clone()).collect()
     }
     struct Walk<'a> {
         tpl: &'a Template,
         data: &'a DataNode,
         ours: bool,
         moved: Vec<Misplaced>,
+        stale: Vec<DataPath>,
         /// The nodes the other objects bind to.
         bound: Vec<DataPath>,
     }
@@ -922,11 +967,16 @@ pub fn values_by_name(tpl: &Template, data: &DataNode, ours: bool) -> Vec<Mispla
                         let to = data_path(self.tpl, &here);
                         if (elsewhere || apart) && (self.ours || !apart) {
                             let from = path_as(self.tpl, &here, Binding::ByName);
-                            let text = self.data.value_at(&from).filter(|t| from != to && !t.trim().is_empty());
-                            if let Some(text) = text
-                                && self.data.value_at(&to).is_none_or(|v| v.trim().is_empty())
-                            {
-                                self.moved.push(Misplaced { som: here, from, text });
+                            let held = self.data.value_at(&to).filter(|v| !v.trim().is_empty());
+                            match self.data.value_at(&from).filter(|_| from != to) {
+                                Some(text) if text.trim().is_empty() || held.as_ref() == Some(&text) => {
+                                    // A group that isn't a list's picks holds other objects' values.
+                                    if self.data.get(&from).is_some_and(|n| n.children.is_empty() || n.holds_picks()) {
+                                        self.stale.push(from);
+                                    }
+                                }
+                                Some(text) if held.is_none() => self.moved.push(Misplaced { som: here, from, text }),
+                                _ => {}
                             }
                         }
                         if !apart {
@@ -938,7 +988,7 @@ pub fn values_by_name(tpl: &Template, data: &DataNode, ours: bool) -> Vec<Mispla
             }
         }
     }
-    let mut walk = Walk { tpl, data, ours, moved: Vec::new(), bound: Vec::new() };
+    let mut walk = Walk { tpl, data, ours, moved: Vec::new(), stale: Vec::new(), bound: Vec::new() };
     let root = format!("{}[0]", tpl.root.common.name.as_deref().unwrap_or_default());
     walk.nodes(&tpl.root.children, &root, false, 1);
     for area in tpl.root.page_set.iter().flat_map(|ps| &ps.areas) {
@@ -946,12 +996,10 @@ pub fn values_by_name(tpl: &Template, data: &DataNode, ours: bool) -> Vec<Mispla
             walk.nodes(&area.items, &format!("{name}[0]"), true, 1);
         }
     }
-    let Walk { mut moved, bound, .. } = walk;
-    if !moved.is_empty() {
-        let bound: std::collections::HashSet<Vec<&str>> = bound.iter().map(names).collect();
-        moved.retain(|m| !bound.contains(&names(&m.from)));
-    }
-    moved
+    let Walk { mut moved, stale, bound, .. } = walk;
+    let bound: std::collections::HashSet<Vec<String>> = bound.iter().map(names).collect();
+    moved.retain(|m| !bound.contains(&names(&m.from)));
+    ByName { moved, stale, bound }
 }
 
 /// Mark the fields and exclusion groups that bind to nothing yet hold a value ([`Field::kept_apart`]); whether there is any.

@@ -44,8 +44,8 @@ pub use passwords::{clear_password_values, has_password_values};
 #[cfg(test)]
 pub(crate) use path::{ADOPTED_LOOKS, DATA_PATHS};
 pub use path::{
-    Misplaced, SwitchedSection, binds_elsewhere, data_path, is_kept_apart, misplaced_values, parse_datasets, same_template_object, som_to_path,
-    switched_section, values_by_name, with_kept_apart,
+    Misplaced, SwitchedSection, binds_elsewhere, data_path, is_kept_apart, leftover_nodes, misplaced_values, parse_datasets, same_template_object,
+    som_to_path, switched_section, values_by_name, with_kept_apart,
 };
 pub(crate) use path::{
     absent_in_data, data_instances, fields_with_ids, fields_with_som, mark_bindings, number_star_refs, section_instances, template_field,

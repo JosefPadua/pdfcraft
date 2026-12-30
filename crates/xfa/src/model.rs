@@ -994,6 +994,8 @@ pub struct Template {
     /// form's names, which a walk along them relies on. Set once the template is parsed
     /// (`data::mark_bindings`).
     pub explicit_binds: bool,
+    /// The data paths the form's data description lists ([`crate::data::Shape`]), by name alone; none without one.
+    pub described_paths: std::collections::BTreeSet<Vec<String>>,
     /// How many instances scripts left of each [`Subform::switched`] section that binds to no data
     /// node, by its SOM path without its own index ([`crate::Overrides::counts`]). Set for a layout.
     pub counts: std::collections::BTreeMap<String, usize>,
