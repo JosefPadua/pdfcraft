@@ -5083,6 +5083,7 @@ fn a_caption_without_a_font_or_a_reserve_takes_room_in_its_fields_font() {
         color: [0.0; 3],
         underline: false,
         h_scale: 1.0,
+        own: None,
     };
     let courier_room = text::Face { family: crate::text::Family::Courier, ..helvetica(10.0) }.width("Name:") + 2.0;
     let mut rooms = Vec::new();
@@ -6227,6 +6228,7 @@ fn faces_measure_text_at_their_standard_14_widths() {
         color: [0.0; 3],
         underline: false,
         h_scale: 1.0,
+        own: None,
     };
     let sample = "Mill Wax 0123 Departure Date";
     for (family, bold, italic, std14) in [

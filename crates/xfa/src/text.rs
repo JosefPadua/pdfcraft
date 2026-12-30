@@ -1,11 +1,14 @@
 //! Text measurement and line breaking with the standard 14 fonts that stand in for the
-//! template's typefaces. The template's own font programs are not embedded in the page. Thai, and
+//! template's typefaces, or with the form's own program for a typeface it embeds
+//! ([`crate::form_fonts`]). What neither has, Thai and
 //! the letters WinAnsi lacks, are measured as the faces that draw them shape them
 //! ([`shaped_pieces`]); the outlines of those fallback glyphs are embedded, as Type 3 fonts.
 
+use crate::form_fonts::OwnFace;
 use crate::model::{Font, HAlign, Para, Rect, RichText, Run};
-use pdfcraft_fonts::Std14;
 use pdfcraft_fonts::shaped_text::{self, Piece};
+use pdfcraft_fonts::{DocumentFont, Std14};
+use std::sync::Arc;
 
 /// `text` split as the form's text is drawn: its Thai shaped from the Thai face, the Latin, Greek
 /// and Cyrillic letters WinAnsiEncoding lacks (`č`, `ř`, `ů`, `Ж`) shaped from the bundled Inter
@@ -98,7 +101,7 @@ impl Family {
 }
 
 /// A resolved face: family, weight, posture, size and colour.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Face {
     pub family: Family,
     pub bold: bool,
@@ -109,6 +112,17 @@ pub struct Face {
     /// Horizontal scale of the glyphs (`fontHorizontalScale`), as a fraction: widths are
     /// measured at it and the text is written with `Tz`.
     pub h_scale: f64,
+    /// What the form embeds of the typeface, if anything.
+    pub own: Option<Arc<OwnFace>>,
+}
+
+impl PartialEq for Face {
+    fn eq(&self, other: &Self) -> bool {
+        let own = |f: &Face| f.own.as_ref().map(Arc::as_ptr);
+        (self.family, self.bold, self.italic, self.underline) == (other.family, other.bold, other.italic, other.underline)
+            && (self.size, self.color, self.h_scale) == (other.size, other.color, other.h_scale)
+            && own(self) == own(other)
+    }
 }
 
 impl Face {
@@ -123,6 +137,7 @@ impl Face {
             color: font.color.0,
             underline: font.underline,
             h_scale: font.h_scale.clamp(0.01, 10.0),
+            own: font.fonts.of(&font.typeface).cloned(),
         }
     }
 
@@ -137,6 +152,7 @@ impl Face {
             color: run.color.map_or(self.color, |c| c.0),
             underline: run.underline.unwrap_or(self.underline),
             h_scale: run.h_scale.unwrap_or(self.h_scale).clamp(0.01, 10.0),
+            own: self.own.clone(),
         }
     }
 
@@ -146,18 +162,62 @@ impl Face {
         Face { h_scale: 1.0, ..self }
     }
 
+    /// The form's own program for this face, when it embeds one of this weight and posture.
+    pub fn own_font(&self) -> Option<&Arc<DocumentFont>> {
+        self.own.as_ref()?.style(self.bold, self.italic)
+    }
+
+    /// `s` split into what the form's own font draws and what is left to the standard fonts: the
+    /// characters it lacks, and a letter with combining marks, which it would not place.
+    fn own_runs<'a>(font: &DocumentFont, s: &'a str) -> Vec<(bool, &'a str)> {
+        let mut runs: Vec<(bool, &str)> = Vec::new();
+        let (mut start, mut end) = (0, 0);
+        for cluster in char_clusters(s) {
+            let mut chars = cluster.chars();
+            let own = chars.next().is_some_and(|c| font.advance(c).is_some()) && chars.next().is_none();
+            if runs.last().is_none_or(|(was, _)| *was != own) {
+                start = end;
+                runs.push((own, ""));
+            }
+            end += cluster.len();
+            if let Some((_, run)) = runs.last_mut() {
+                *run = s.get(start..end).unwrap_or_default();
+            }
+        }
+        runs
+    }
+
     /// The resource name of this face's standard font, as content streams and `/DA` strings
     /// refer to it.
     pub fn resource_name(&self) -> &'static str {
         self.family.resource_name(self.bold, self.italic)
     }
 
-    /// Advance of `s` at this face's size: the standard-14 font it is drawn in, at that font's
-    /// own widths (ISO 32000-2 Annex D) and encoded as it is written, then the horizontal scale.
+    /// Advance of `s` at this face's size: at the form's own font's widths what that draws, and
+    /// the rest as the standard-14 font it is drawn in, at that font's own widths (ISO 32000-2 Annex D) and encoded as it is written, then the horizontal scale.
     /// What [`shaped_pieces`] draws from other faces is measured as they shape it.
     pub fn width(&self, s: &str) -> f64 {
         #[cfg(test)]
         MEASURED.with(|m| m.set(m.get().saturating_add(s.len() as u64)));
+        match self.own_font() {
+            Some(font) => {
+                Self::own_runs(font, s)
+                    .into_iter()
+                    .map(|(own, run)| {
+                        if own {
+                            run.chars().filter_map(|c| font.advance(c)).sum::<f64>() * self.size * self.h_scale
+                        } else {
+                            self.standard_width(run)
+                        }
+                    })
+                    .sum()
+            }
+            None => self.standard_width(s),
+        }
+    }
+
+    /// [`Self::width`] in the standard fonts.
+    fn standard_width(&self, s: &str) -> f64 {
         let std14 = self.family.std14(self.bold, self.italic);
         let standard = |t: &str, size: f64| std14.text_width(t, size);
         // With the retry of `shaped_pieces`; the runs' advances are remembered, as layout measures
@@ -189,6 +249,30 @@ pub struct Span {
     /// Where the text links to (its run's `<a href>`), as the template writes it, shared with the
     /// link's other spans.
     pub link: Option<std::sync::Arc<str>>,
+}
+
+impl Span {
+    /// This span as it is drawn: the pieces the form's own font has, and those left to the standard
+    /// fonts, whose face has no font of the form's.
+    fn drawn(self) -> Vec<Span> {
+        let Some(font) = self.face.own_font() else { return vec![self] };
+        let runs = Face::own_runs(font, &self.text);
+        if runs.iter().all(|(own, _)| *own) {
+            return vec![self];
+        }
+        let mut x = self.x;
+        runs.into_iter()
+            .map(|(own, text)| {
+                let mut face = self.face.clone();
+                if !own {
+                    face.own = None;
+                }
+                let span = Span { x, baseline: self.baseline, text: text.to_string(), link: self.link.clone(), face };
+                x += span.face.width(text);
+                span
+            })
+            .collect()
+    }
 }
 
 /// A laid-out block of text.
@@ -381,14 +465,14 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                 _ => {
                     if let Some(s) = run.take() {
                         x += s.face.width(&s.text);
-                        spans.push(s);
+                        spans.extend(s.drawn());
                     }
                     run = Some(Span { x, baseline, text: w.text, face: w.face, link: w.link });
                 }
             }
         }
         if let Some(s) = run.take() {
-            spans.push(s);
+            spans.extend(s.drawn());
         }
         y += lh;
     }

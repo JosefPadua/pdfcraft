@@ -264,8 +264,11 @@ impl Layouter<'_> {
         // the pages made from it, so a field repeated on each page (a page number, an office-use
         // box) has a path of its own per page rather than every page sharing `[0]`.
         let instance = self.uses.get(idx).map_or(0, |u| u.saturating_sub(1));
-        let ctx =
-            Ctx { font: Font::default(), para: Para::default(), som: area.name.clone().map(|n| format!("{n}[{instance}]")).unwrap_or_default() };
+        let ctx = Ctx {
+            font: Font { fonts: self.tpl.fonts.clone(), ..Font::default() },
+            para: Para::default(),
+            som: area.name.clone().map(|n| format!("{n}[{instance}]")).unwrap_or_default(),
+        };
         let page_rect = Rect::new(0.0, 0.0, area.width, area.height);
         // What scripts set on this page's master content (a button hidden on this page only) goes
         // on a copy of it for this page; other pages keep the template's.

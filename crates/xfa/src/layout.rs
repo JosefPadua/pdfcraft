@@ -343,7 +343,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         overrides,
         master_copies: Vec::new(),
     };
-    let ctx = Ctx { font: Font::default(), para: Para::default(), som: String::new() };
+    let ctx = Ctx { font: Font { fonts: tpl.fonts.clone(), ..Font::default() }, para: Para::default(), som: String::new() };
     l.new_page()?;
     if tpl.root.common.presence.occupies() {
         l.flow_subform(&root_node, None, &ctx, 0, 0)?;

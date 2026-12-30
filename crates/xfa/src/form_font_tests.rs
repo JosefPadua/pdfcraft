@@ -6,7 +6,9 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, Object, Stream};
 
 use crate::fixtures::shell;
+use crate::layout::Item;
 use crate::template_of;
+use crate::text::Span;
 
 const REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
 const BOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
@@ -54,6 +56,12 @@ fn document(xdp: &str, fonts: &[(&str, &[u8])]) -> Document {
     doc
 }
 
+/// The text spans `doc`'s form is laid out to.
+fn spans(doc: &Document) -> Vec<Span> {
+    let form = crate::layout(&template_of(doc).unwrap(), None).unwrap();
+    form.pages[0].items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.clone()) } else { None }).collect()
+}
+
 /// Whether `doc` embeds a font for `typeface`, regular and bold.
 fn found(doc: &Document, typeface: &str) -> [bool; 2] {
     let tpl = template_of(doc).unwrap();
@@ -95,4 +103,21 @@ fn a_typeface_finds_the_font_the_form_embeds() {
     ] {
         assert_eq!(found(&document(&xdp, &[(name, program)]), "Made Up"), [false; 2], "{name}, {} bytes", program.len());
     }
+}
+
+/// Text is measured with the form's own font, the letters its `/Encoding` leaves out too, and a
+/// character the font lacks with the fonts it falls back to. A form without the font measures as
+/// it did.
+#[test]
+fn text_is_as_wide_as_in_the_forms_font() {
+    let face = |fonts: &[(&str, &[u8])]| spans(&document(&form("Made Up", "Text"), fonts))[0].face.clone();
+    let (own, plain) = (face(&[("MadeUp-Regular", REGULAR)]), face(&[]));
+    // Inter's advances as another reader of the program has them.
+    let inter = |s: &str| pdfcraft_fonts::inter_width(s, 10.0);
+    for text in ["Titul", "Příjmení a jméno"] {
+        assert!((own.width(text) - inter(text)).abs() < 0.01, "{text}");
+        assert!((own.width(text) - plain.width(text)).abs() > 0.1, "{text}");
+    }
+    let thai = "\u{0E01}";
+    assert!((own.width(&format!("Titul{thai}")) - own.width("Titul") - plain.width(thai)).abs() < 1e-6);
 }

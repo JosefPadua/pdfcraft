@@ -208,12 +208,23 @@ pub struct Font {
     pub color: Color,
     /// Horizontal scale of the glyphs, as a fraction (1.0: as designed).
     pub h_scale: f64,
+    /// The fonts the form embeds, whichever typeface this names.
+    pub fonts: FormFonts,
 }
 
 impl Default for Font {
     /// XFA's default font: Courier 10 pt.
     fn default() -> Self {
-        Font { typeface: "Courier".into(), size: 10.0, bold: false, italic: false, underline: false, color: Color::BLACK, h_scale: 1.0 }
+        Font {
+            typeface: "Courier".into(),
+            size: 10.0,
+            bold: false,
+            italic: false,
+            underline: false,
+            color: Color::BLACK,
+            h_scale: 1.0,
+            fonts: FormFonts::default(),
+        }
     }
 }
 
@@ -229,6 +240,7 @@ impl Font {
             underline: spec.underline.unwrap_or(self.underline),
             color: spec.color.unwrap_or(self.color),
             h_scale: spec.h_scale.unwrap_or(self.h_scale),
+            fonts: self.fonts.clone(),
         }
     }
 }
