@@ -342,6 +342,18 @@ fn unmark_nil_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
     }
 }
 
+/// The edits that take the mark off every node with content but the `emptied` ones. An earlier version left it on
+/// nodes it gave a value, which the form may never write again (a hidden date its script fills in once). Where a mark
+/// is already coming off, the same edit twice counts as one. With no other `edits`, the data stays as it is.
+fn unmark_filled(src: &str, data: crate::xml::Node, emptied: &[crate::xml::NodeId], edits: &mut Vec<Edit>) {
+    if edits.is_empty() {
+        return;
+    }
+    let filled = |c: crate::xml::Node| c.is_element() || (c.is_text() && c.text().is_some_and(|t| !t.trim().is_empty()));
+    let nodes = data.descendants().filter(|n| n.is_element() && n.children().any(filled) && !emptied.contains(&n.id()));
+    edits.extend(nodes.filter_map(|n| unmark_nil_edit(src, n)));
+}
+
 /// The edits that put `wants` into the `data` element. New nodes go where `shape`, the form's data description, has them,
 /// else last.
 fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
@@ -351,6 +363,8 @@ fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants:
     // Nodes to add, per existing element they go into.
     let mut added: Vec<(crate::xml::NodeId, Option<&Shape>, Build)> = Vec::new();
     let mut budget = NewNodes::new();
+    // Nodes left with nothing in them, which may stay marked as none.
+    let mut emptied: Vec<crate::xml::NodeId> = Vec::new();
     for w in wants {
         let (escaped, dropped) = escape(&w.text);
         let mut node = data;
@@ -414,7 +428,9 @@ fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants:
                 match replace_edit(src, node, &inner) {
                     Some(e) => {
                         edits.extend(mark);
-                        if !wanted.is_empty() {
+                        if wanted.is_empty() {
+                            emptied.push(node.id());
+                        } else {
                             edits.extend(unmark_nil_edit(src, node));
                         }
                         edits.push(e);
@@ -443,6 +459,9 @@ fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants:
             }
             match replace_edit(src, node, &escaped) {
                 Some(e) => {
+                    if w.text.is_empty() {
+                        emptied.push(node.id());
+                    }
                     edits.extend(unmark);
                     edits.push(e);
                 }
@@ -504,6 +523,7 @@ fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants:
             None => warnings.push("Some XFA data nodes could not be added; their field values were not written".into()),
         }
     }
+    unmark_filled(src, data, &emptied, edits);
 }
 
 /// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).

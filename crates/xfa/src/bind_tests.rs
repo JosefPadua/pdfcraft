@@ -1038,3 +1038,21 @@ fn a_node_given_a_value_is_no_longer_marked_as_none() {
     assert!(xdp.contains("<group><new>x</new></group>"), "{xdp}");
     assert!(xdp.contains(r#"<sent xsi:nil="true"/>"#), "{xdp}");
 }
+
+/// Files an earlier version saved hold values still marked `xsi:nil`; the next save of any value cleans them up.
+#[test]
+fn a_save_takes_the_mark_off_every_node_with_content() {
+    use crate::data::write_data_value;
+    let data = r#"<form1 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><name>Ann</name><signed xsi:nil="true">2026-12-31</signed><group xsi:nil="true"><in>x</in></group><sent xsi:nil="true"/><gone xsi:nil="true">y</gone></form1>"#;
+    let mut doc = Document::open(std::sync::Arc::new(crate::fixtures::static_shell(data))).unwrap();
+    let mut put = |name: &str, text: &str| {
+        let written = write_data_value(&mut doc, &vec![("form1".to_string(), 0), (name.to_string(), 0)], text).unwrap();
+        assert!(written.warnings.is_empty(), "{:?}", written.warnings);
+        crate::read_packets(&doc).unwrap().unwrap().xdp
+    };
+    assert!(put("name", "Ann").contains(r#"<signed xsi:nil="true">"#), "a save that changes nothing leaves the data as it was");
+    let xdp = put("gone", "");
+    assert!(xdp.contains("<signed>2026-12-31</signed>") && xdp.contains("<group><in>x</in></group>"), "{xdp}");
+    assert!(xdp.contains(r#"<sent xsi:nil="true"/>"#), "{xdp}");
+    assert!(xdp.contains(r#"<gone xsi:nil="true""#), "an emptied node may stay marked: {xdp}");
+}
