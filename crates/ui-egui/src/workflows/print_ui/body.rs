@@ -156,10 +156,9 @@ fn handling_tabs(d: &PrintDraft) -> Param {
     .full_width()
 }
 
-/// The dialog's sections for this draft. `has_area` offers the selected area; `no_printers` says the spooler listed
-/// none.
-pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area: bool, no_printers: bool) -> Vec<PrintSection> {
-    let mut sections = vec![paper_section(d, sizes, units, no_printers)];
+/// The dialog's sections for this draft. `has_area` offers the selected area.
+pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area: bool) -> Vec<PrintSection> {
+    let mut sections = vec![paper_section(d, sizes, units)];
     if d.show_driver_options
         && let Some(section) = driver_section(d)
     {
@@ -185,7 +184,7 @@ fn content_row(d: &PrintDraft) -> Param {
     choice("content", lbl(tl!("Comments & Forms")), opts, id_of(&CONTENT, d.content))
 }
 
-fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers: bool) -> PrintSection {
+fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit) -> PrintSection {
     let detecting = d.papers_loading();
     // Each paper is keyed by its name, which no two papers share: a list that changes under the
     // dialog (a printer's own sizes arriving) leaves a pick on the paper it named.
@@ -238,27 +237,6 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         .visible_when("custom_open", true),
     );
 
-    if let Some(source) = source {
-        params.push(note("note.pdf_page", crate::i18n::fmt(tl!("PDF page: {size}"), &[("size", &units.size(source.0, source.1))])));
-    }
-    // Windows says which drivers can't print two-sided as they're asked; they keep their own setting.
-    if d.printer_two_sided() == Some(false) {
-        params.push(note(
-            "note.duplex",
-            tl!("This printer's driver doesn't take two-sided settings from other programs, so its own setting applies. Change it in Properties…"),
-        ));
-    }
-    if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
-        params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
-    }
-    // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
-    // thing PdfCraft can do.
-    if no_printers {
-        params.push(note(
-            "note.no_printers",
-            tl!("No printers were found. Check that the printer is installed and the print spooler is running, then open Print again."),
-        ));
-    }
     PrintSection::new(lbl(tl!("Paper")), params).untitled()
 }
 
@@ -387,13 +365,6 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     params.push(multiple(choice("order", row_label(tl!("Page order:")), order, id_of(&ORDER, d.order))));
     params.push(multiple(check("border", lbl(tl!("Print page border")), d.border)));
     params.push(multiple(check("auto_rotate", lbl(tl!("Auto-rotate pages")), d.auto_rotate)));
-    params.push(
-        multiple(note(
-            "note.cut_stack",
-            tl!("Print single-sided. Keep the sheets in order, cut at the marks, then stack the piles left to right, top to bottom."),
-        ))
-        .visible_when("order", "cut_stack"),
-    );
 
     let subset = options(
         &BOOKLET,

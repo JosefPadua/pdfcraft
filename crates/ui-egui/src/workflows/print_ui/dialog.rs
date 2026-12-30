@@ -150,8 +150,7 @@ impl PdfCraftApp {
 
         let Some((sizes, _)) = self.page_geometry(id) else { return };
         let fields = body::fields_from_draft(&self.print_draft);
-        let no_printers = state.printers.is_empty() && !state.discovering();
-        let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
+        let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some());
         let mut dialog = HostedPrint::new(state, fields, sections).layout(PrintLayout::Document).held_ok();
         dialog.set_driver(DriverControls::Properties);
         // A long fleet: the printer list searches, Save as PDF stays at its end (production 0c39992c9).
@@ -297,6 +296,7 @@ impl PdfCraftApp {
             settings: &settings_result,
             sheets: &sheets,
             too_much_creep,
+            no_printers,
             paper_px,
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
@@ -308,7 +308,7 @@ impl PdfCraftApp {
         let settings_valid = settings_result.is_ok() && self.print_draft.driver_settings_error.is_none();
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
-        let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
+        let sections = body::build(d, &sizes, self.units, d.area.is_some());
         let (duplex, booklet) = (duplex_to_ui(d.duplex), d.handling == Handling::Booklet);
 
         let Some(dialog) = self.dialogs.get_mut::<HostedPrint>() else { return };

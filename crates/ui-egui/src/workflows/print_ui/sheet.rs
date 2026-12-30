@@ -36,6 +36,8 @@ pub(super) struct SheetInput<'a> {
     pub sheets: &'a [Sheet],
     /// Creep within its field's range was still too much for the booklet.
     pub too_much_creep: bool,
+    /// The spooler listed no printer at all.
+    pub no_printers: bool,
     /// The page box the preview drew last pass, in physical pixels; `None` before it is drawn.
     pub paper_px: Option<[u32; 2]>,
 }
@@ -43,19 +45,19 @@ pub(super) struct SheetInput<'a> {
 /// The preview for the sheet `d.sheet` of `sheets`, and the pager under it.
 ///
 /// `settings` is what the draft says to print; its error, or the creep being too much, replaces the sheet with a
-/// message. Pages on the shown sheet are asked for first, the neighbours' after.
+/// message. What to know about the job stands under it either way. Pages on the shown sheet are asked for first, the neighbours' after.
 pub(super) fn build(
     input: SheetInput<'_>,
     thumbs: &Thumbnails<PrintPage>,
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> (PrintSheet, Option<PanePager>) {
-    let SheetInput { doc: _, d, sizes: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
+    let SheetInput { d, settings, sheets, too_much_creep, .. } = input;
     let count = sheets.len();
     let pager =
         PanePager { shown: d.sheet + 1, count, shown_label: None, back: d.sheet > 0, next: d.sheet + 1 < count, unit: PagerUnit::Sheet, keys: None };
     let paper = vec2(d.paper_size().0 as f32, d.paper_size().1 as f32);
-    let sheet = match (settings, sheets.get(d.sheet)) {
+    let mut sheet = match (settings, sheets.get(d.sheet)) {
         (Err(e), _) => PrintSheet::message(paper, lbl(tl!(e.as_str())), Label::default()),
         (Ok(_), None) if too_much_creep => PrintSheet::message(
             paper,
@@ -65,7 +67,36 @@ pub(super) fn build(
         (Ok(_), None) => PrintSheet::message(paper, lbl(tl!("No sheets")), Label::default()),
         (Ok(_), Some(shown)) => shown_sheet(input, shown, thumbs, source, ctx),
     };
+    sheet.notes.splice(0..0, job_notes(input));
     (sheet, Some(pager))
+}
+
+/// What to know about the job whichever sheet is shown: what is wrong with the printer first, then the page printed and
+/// what to do with the sheets.
+fn job_notes(input: SheetInput<'_>) -> Vec<Label> {
+    let SheetInput { d, sizes, no_printers, .. } = input;
+    let mut notes = Vec::new();
+    // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
+    // thing PdfCraft can do.
+    if no_printers {
+        notes.push(lbl(tl!("No printers were found. Check that the printer is installed and the print spooler is running, then open Print again.")));
+    }
+    if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
+        notes.push(lbl(crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
+    }
+    // Windows says which drivers can't print two-sided as they're asked; they keep their own setting.
+    if d.printer_two_sided() == Some(false) {
+        notes.push(lbl(tl!(
+            "This printer's driver doesn't take two-sided settings from other programs, so its own setting applies. Change it in Properties…"
+        )));
+    }
+    if d.cut_and_stack() {
+        notes.push(lbl(tl!("Print single-sided. Keep the sheets in order, cut at the marks, then stack the piles left to right, top to bottom.")));
+    }
+    if let Some(&(width, height)) = sizes.get(d.current_page) {
+        notes.push(lbl(crate::i18n::fmt(tl!("PDF page: {size}"), &[("size", &d.units.size(width, height))])));
+    }
+    notes
 }
 
 fn shown_sheet(

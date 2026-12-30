@@ -247,9 +247,9 @@ impl Rig {
         (fields["sheet"].as_u64().unwrap_or(0), fields["sheets"].as_u64().unwrap_or(0))
     }
 
-    /// Whether the dialog shows the note row with this key.
-    pub(crate) fn has_note(&self, key: &str) -> bool {
-        self.listed()["notes"].as_array().is_some_and(|notes| notes.iter().any(|n| n == key))
+    /// Whether the dialog shows a note with this text in it.
+    pub(crate) fn has_note(&self, text: &str) -> bool {
+        self.query_by_label_contains(text).is_some()
     }
 
     /// Whether the preview shows why the draft can't print a document of `pages` pages, as the draft gives the reason.
@@ -758,7 +758,7 @@ fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
     }
     h.run_steps(2);
     assert_eq!(h.pager(), (1, 3));
-    assert!(h.has_note("note.cut_stack"));
+    assert!(h.has_note("then stack the piles"));
     h.get_by_role_and_label(Role::Button, "Next").click();
     h.run_steps(2);
     assert_eq!(h.pager(), (2, 3));
@@ -982,8 +982,8 @@ fn custom_page_cannot_silently_match_a_standard_paper() {
     assert_eq!(h.state().print_draft.size, before.size);
 }
 
-/// The key of the note that points a driver without two-sided settings to its Properties.
-const TWO_SIDED_NOTE: &str = "note.duplex";
+/// From the note that points a driver without two-sided settings to its Properties.
+const TWO_SIDED_NOTE: &str = "driver doesn't take two-sided settings";
 
 /// Windows' printer list doesn't say which drivers take two-sided settings: reading a printer
 /// Windows can't reach takes it about 48 s (#2192). The dialog lists every printer at once and
@@ -1027,6 +1027,25 @@ fn a_printer_without_two_sided_printing_points_to_its_properties() {
     h.pick(Some("Office PS"));
     h.settle();
     assert!(h.has_note(TWO_SIDED_NOTE));
+}
+
+/// What the dialog has to say about the job stands together under the preview, not among the controls, and stays there
+/// while a page range nobody can print takes the sheet's place.
+#[test]
+fn notes_about_the_job_stand_under_the_preview() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    h.state_mut().two_sided_source = Some(Arc::new(|_: &str| Some(false)));
+    h.open();
+    h.settle();
+    for range in ["1", "99"] {
+        h.set("range", json!(range));
+        let pager = h.get_by_role_and_label(Role::Button, "Next").rect();
+        for note in [TWO_SIDED_NOTE, "PDF page: "] {
+            let note = h.get_by_label_contains(note).rect();
+            assert!(note.top() >= pager.bottom(), "{note:?} under the pager {pager:?}, range {range}");
+        }
+    }
 }
 
 /// A list that already says which drivers take two-sided settings is used as it is: no driver is
@@ -1138,7 +1157,7 @@ fn an_empty_printer_list_says_none_were_found() {
     assert!(h.hosted().state().discovering(), "the dialog doesn't wait for the printers");
     h.settle();
     assert!(!h.hosted().state().discovering());
-    assert!(h.has_note("note.no_printers"));
+    assert!(h.has_note("No printers were found"));
     h.pick(None);
     assert!(h.hosted().state().ready(), "Save as PDF needs no printer");
     assert!(matches!(h.ok(), None | Some(HeldOk::Accepted)));
