@@ -1014,3 +1014,27 @@ fn overrides_follow_a_removed_instance() {
     assert_eq!(ov.counts.keys().collect::<Vec<_>>(), ["f[0].row[1].part"]);
     assert!(ov.values.contains_key("f[0].rows[1].b[0]"), "another subform whose name starts alike");
 }
+
+/// XML Schema has an element marked `xsi:nil="true"` hold nothing, so one given a value loses the
+/// mark, one that already held a value with it too, and one left empty keeps it.
+#[test]
+fn a_node_given_a_value_is_no_longer_marked_as_none() {
+    use crate::data::write_data_value;
+    let data = r#"<form1><page1 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:o="urn:other"><signed note="a xsi:nil='true' b" xsi:nil = 'true' o:nil="true"/><held xsi:nil="1">5</held><sent xsi:nil="true"/><group xsi:nil="true"/></page1></form1>"#;
+    let mut doc = Document::open(std::sync::Arc::new(crate::fixtures::static_shell(data))).unwrap();
+    let mut put = |name: &str, text: &str| {
+        let path = [("form1", 0), ("page1", 0)].into_iter().chain(name.split('.').map(|n| (n, 0))).map(|(n, i)| (n.to_string(), i)).collect();
+        let written = write_data_value(&mut doc, &path, text).unwrap();
+        assert!(written.warnings.is_empty(), "{:?}", written.warnings);
+        crate::read_packets(&doc).unwrap().unwrap().xdp
+    };
+    let xdp = put("sent", "");
+    assert!(xdp.contains(r#"<sent xsi:nil="true"/>"#), "{xdp}");
+    put("signed", "2026-12-31");
+    put("held", "5");
+    let xdp = put("group.new", "x");
+    assert!(xdp.contains(r#"<signed note="a xsi:nil='true' b" o:nil="true">2026-12-31</signed>"#), "{xdp}");
+    assert!(xdp.contains("<held>5</held>"), "{xdp}");
+    assert!(xdp.contains("<group><new>x</new></group>"), "{xdp}");
+    assert!(xdp.contains(r#"<sent xsi:nil="true"/>"#), "{xdp}");
+}

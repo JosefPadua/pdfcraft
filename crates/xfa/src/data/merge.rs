@@ -5,6 +5,9 @@ use super::values::Want;
 use super::write::MAX_PACKET_WRITE;
 use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 
+/// The namespace of `xsi:nil`.
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
 /// What a rewrite of the datasets packet does.
 #[derive(Clone, Copy)]
 pub(super) enum Op<'a> {
@@ -313,6 +316,32 @@ fn mark_data_group_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
     Some(Edit { start: at, end: at, text })
 }
 
+/// The edit that takes `xsi:nil="true"` out of `node`'s start tag, where it has it: the mark says the
+/// element is empty, so one that is given a value or a child can't keep it.
+fn unmark_nil_edit(src: &str, node: crate::xml::Node) -> Option<Edit> {
+    if !matches!(node.attribute((XSI_NS, "nil"))?.trim(), "true" | "1") {
+        return None;
+    }
+    let range = node.range();
+    let end = start_tag_end(src, &range)?;
+    let mut at = range.start.checked_add(1)?.checked_add(qname(src, &range)?.len())?;
+    loop {
+        // One attribute, with the white space before it.
+        let rest = src.get(at..end)?;
+        let name = rest.trim_start();
+        let (name, value) = name.split_once('=')?;
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|q| matches!(q, '"' | '\''))?;
+        let after = value.get(1..)?.split_once(quote)?.1;
+        let next = end.checked_sub(after.len())?;
+        let nil = name.trim_end().split_once(':').is_some_and(|(p, n)| n == "nil" && node.lookup_namespace_uri(Some(p)) == Some(XSI_NS));
+        if nil {
+            return Some(Edit { start: at, end: next, text: String::new() });
+        }
+        at = next;
+    }
+}
+
 /// The edits that put `wants` into the `data` element. New nodes go where `shape`, the form's data description, has them,
 /// else last.
 fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants: &[Want], edits: &mut Vec<Edit>, warnings: &mut Vec<String>) {
@@ -385,6 +414,9 @@ fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants:
                 match replace_edit(src, node, &inner) {
                     Some(e) => {
                         edits.extend(mark);
+                        if !wanted.is_empty() {
+                            edits.extend(unmark_nil_edit(src, node));
+                        }
                         edits.push(e);
                     }
                     None => skipped(warnings, STRUCTURED, &w.som),
@@ -403,11 +435,17 @@ fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants:
                 }
                 continue;
             }
+            // A value already there may still be marked as none, by a version that left the mark.
+            let unmark = if w.text.is_empty() { None } else { unmark_nil_edit(src, node) };
             if current == w.text {
+                edits.extend(unmark);
                 continue;
             }
             match replace_edit(src, node, &escaped) {
-                Some(e) => edits.push(e),
+                Some(e) => {
+                    edits.extend(unmark);
+                    edits.push(e);
+                }
                 None => skipped(warnings, STRUCTURED, &w.som),
             }
         } else {
@@ -442,6 +480,7 @@ fn merge_values(src: &str, data: crate::xml::Node, shape: Option<&Shape>, wants:
     }
     for (id, listed, mut build) in added {
         let Some(node) = tree.get_node(id) else { continue };
+        edits.extend(unmark_nil_edit(src, node));
         let mut inner = String::new();
         if let Some(shape) = listed.filter(|s| !s.children.is_empty()) {
             build.complete(shape, &mut budget);
