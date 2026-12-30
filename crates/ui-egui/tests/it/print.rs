@@ -775,6 +775,34 @@ fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
     assert_eq!(pdfcraft_model::pages(&printed).len(), 3);
 }
 
+/// Several pages on a sheet are small in the preview, and the pager counts printed sides: the line under it says which
+/// pages the shown sheet holds, and how much paper the job takes on a printer.
+#[test]
+fn the_preview_says_which_pages_a_sheet_holds_and_the_paper_it_takes() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let bytes = h.state().session.create_blank(200.0, 300.0, 9).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "numbered.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.set("duplex", json!("long_edge"));
+    h.set("handling", json!("multiple"));
+    h.set("per_sheet", json!("4"));
+    assert_eq!(h.pager(), (1, 3));
+    h.get_by_label_contains("Pages 1-4 · 2 sheets of paper");
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Next").click();
+        h.run_steps(2);
+    }
+    h.get_by_label_contains("Page 9 · 2 sheets of paper");
+    h.pick(None);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("of paper").is_none(), "Save as PDF takes no paper");
+}
+
 #[test]
 fn custom_pages_per_sheet_takes_columns_by_rows() {
     use pdfcraft_engine::print::{Layout, PageOrder};

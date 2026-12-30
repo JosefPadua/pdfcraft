@@ -11,7 +11,7 @@ use egui::{Pos2, Rect, Vec2, pos2, vec2};
 use pdfcraft_engine::DocId;
 use pdfcraft_engine::print::{self, Sheet};
 
-use super::draft::{Handling, PrintDraft};
+use super::draft::{Handling, PaperCount, PrintDraft};
 use super::preview_rasters;
 use crate::canvas::pictures::PrintPage;
 
@@ -68,6 +68,27 @@ pub(super) fn build(
     (sheet, Some(pager))
 }
 
+/// What stands under the pager: the sheet's size, the pages on it when it holds several, and the paper the whole job
+/// takes (the pager counts printed sides).
+fn readout(d: &PrintDraft, shown: &Sheet, sides: usize) -> String {
+    let mut parts = vec![d.units.size(shown.size.0, shown.size.1)];
+    if d.handling == Handling::Multiple {
+        let mut pages: Vec<usize> = shown.placed.iter().map(|p| p.page).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        if !pages.is_empty() {
+            parts.push(crate::marks_ui::pages_phrase(&pages, tl!("Page {pages}"), tl!("Pages {pages}")));
+        }
+    }
+    let lang = crate::i18n::current();
+    match d.sheets_of_paper(sides) {
+        Some(PaperCount::Exactly(n)) => parts.push(crate::i18n::trn(lang, n, "{n} sheet of paper", "{n} sheets of paper")),
+        Some(PaperCount::AtMost(n)) => parts.push(crate::i18n::trn(lang, n, "At most {n} sheet of paper", "At most {n} sheets of paper")),
+        None => {}
+    }
+    parts.join(" · ")
+}
+
 fn shown_sheet(
     input: SheetInput<'_>,
     shown: &Sheet,
@@ -75,7 +96,7 @@ fn shown_sheet(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> PrintSheet {
-    let SheetInput { doc, d, sizes, labels, paper_px, .. } = input;
+    let SheetInput { doc, d, sizes, labels, sheets, paper_px, .. } = input;
     let ppp = ctx.pixels_per_point();
     let on_sheet: Vec<usize> = shown.placed.iter().map(|p| p.page).collect();
     // The preview drew its page box in physical pixels; the rasters are sized from it in points.
@@ -118,8 +139,7 @@ fn shown_sheet(
         .collect();
 
     let paper = Vec2::new(shown.size.0 as f32, shown.size.1 as f32);
-    let (w, h) = shown.size;
-    let readout = lbl(d.units.size(w, h));
+    let readout = lbl(readout(d, shown, sheets.len()));
     let borders = shown.borders.iter().map(|b| Rect::from_two_pos(to_paper(b[0], b[1]), to_paper(b[2], b[3]))).collect();
     let cuts = shown.lines.iter().map(|l| [to_paper(l[0], l[1]), to_paper(l[2], l[3])]).collect();
     let mut notes = Vec::new();
