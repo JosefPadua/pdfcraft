@@ -839,7 +839,7 @@ fn objects_kept_apart_do_not_share_a_value() {
     let (tpl, _) = crate::parse(&xdp(&body, "")).unwrap();
     let paths = ["left[0].note[0]", "right[0].note[0]", "left[0].pick[0]", "right[0].pick[0]", "row[0].note[0]", "row[1].note[0]"]
         .map(|som| crate::data_path(&tpl, &format!("form[0].{som}")));
-    assert!(paths.iter().all(|p| crate::is_kept_apart(p)), "{paths:?}");
+    assert!(paths.iter().all(crate::is_kept_apart), "{paths:?}");
     assert_eq!(paths.iter().collect::<std::collections::HashSet<_>>().len(), paths.len(), "{paths:?}");
     assert_eq!(paths[5][..2], [("form".to_string(), 0), ("row".to_string(), 1)]);
 }
