@@ -607,6 +607,20 @@ fn event_text(info: &FieldInfo) -> String {
     info.value.iter().map(shown).collect::<Vec<_>>().join("\n")
 }
 
+/// A pick an earlier version wrote where nothing binds, alone in its section of the data ([`Runner::run_lost_picks`]).
+struct LostPick {
+    som: String,
+    saved: String,
+}
+
+/// Whether the data node `section` holds a value anywhere but in its children named `name`.
+fn holds_values_besides(section: &pdfcraft_xfa::DataNode, name: &str) -> bool {
+    fn holds(n: &pdfcraft_xfa::DataNode) -> bool {
+        !n.text.trim().is_empty() || n.children.iter().any(holds)
+    }
+    !section.text.trim().is_empty() || section.children.iter().any(|c| c.name != name && holds(c))
+}
+
 /// Runs the scripts of one event (opening, a change, a click) against one document: what
 /// they change is kept in memory (data, field values, overrides) and written once, when the
 /// event ends or the form has to be laid out again.
@@ -767,12 +781,22 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// Put the values an earlier version of PdfCraft wrote where nothing binds ([`pdfcraft_xfa::misplaced_values`]) at the
     /// data nodes their fields bind to, so the form still shows them once it is laid out again.
     /// `ours`: PdfCraft laid the form out before, so the data is what it wrote ([`pdfcraft_xfa::values_by_name`]).
-    fn move_misplaced_values(&mut self, ours: bool) {
-        let Some(data) = &self.data else { return };
+    /// Returns the picks among them that filled nothing else ([`Self::run_lost_picks`]).
+    fn move_misplaced_values(&mut self, ours: bool) -> Vec<LostPick> {
+        let Some(data) = &self.data else { return Vec::new() };
         let mut misplaced = pdfcraft_xfa::values_by_name(self.tpl, data, ours);
         for m in pdfcraft_xfa::misplaced_values(self.tpl, data) {
             if !misplaced.iter().any(|have| have.from == m.from) {
                 misplaced.push(m);
+            }
+        }
+        let mut lost = Vec::new();
+        for m in &misplaced {
+            let to = pdfcraft_xfa::data_path(self.tpl, &m.som);
+            // With nothing else in its section of the data, what the pick should have filled in there is missing.
+            let section = m.from.split_last().and_then(|((name, _), section)| Some((name, data.get(section)?)));
+            if pdfcraft_xfa::is_kept_apart(&to) && section.is_some_and(|(name, section)| !holds_values_besides(section, name)) {
+                lost.push(LostPick { som: m.som.clone(), saved: m.text.clone() });
             }
         }
         for m in misplaced {
@@ -789,6 +813,28 @@ impl<'a, 'b> Runner<'a, 'b> {
         if self.relayout_owed {
             self.invalidate();
         }
+        lost
+    }
+
+    /// Run the change scripts of `picks` again. Earlier versions gave a script the saved value of the entry picked as
+    /// `xfa.event.newText`, not the text shown: one that compares it did nothing, so the sections that carry the pick
+    /// into the data were never added, and the pick itself binds to none. Run once the initialize scripts have given
+    /// the lists their entries.
+    fn run_lost_picks(&mut self, picks: Vec<LostPick>) -> Result<(), String> {
+        for LostPick { som, saved } in picks {
+            let scripted = self.ov.items.get(&som).cloned();
+            let entries = scripted.or_else(|| {
+                let name = self.by_som().get(&som).cloned()?;
+                self.fields().get(&name).map(|f| f.options.clone())
+            });
+            let Some((_, shown)) = entries.unwrap_or_default().into_iter().find(|(value, shown)| *value == saved && *shown != saved) else {
+                continue;
+            };
+            for ev in self.events_of(&som, "change") {
+                self.run(&ev, &shown)?;
+            }
+        }
+        Ok(())
     }
 
     /// Give the object at `som` the value `text` in the data and in the live form (refreshed
@@ -1766,11 +1812,12 @@ pub(crate) fn on_open(doc: &mut pdfcraft_cos::Document, tpl: &Template, ours: bo
     // form was kept half initialized: a page its initialize scripts hide stayed open to typing
     // until the next opening hid it and reset its data.
     r.defer_relayout = true;
-    r.move_misplaced_values(ours);
+    let lost = r.move_misplaced_values(ours);
     let initialize = children_first(r.events_named("initialize"));
     for ev in &initialize {
         r.run(ev, "")?;
     }
+    r.run_lost_picks(lost)?;
     // The calculations, before form:ready (XFA 3.3 fires the form ready event once they have run;
     // another viewer runs them there too).
     r.calculates()?;

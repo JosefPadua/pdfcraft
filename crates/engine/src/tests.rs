@@ -11122,6 +11122,48 @@ fn xfa_values_an_earlier_version_misplaced_are_shown_and_moved() {
     assert_eq!(values(&s, again), [pair("court", "Brno"), pair("surname", ""), pair("add", "")]);
 }
 
+/// Earlier versions gave a list's change script the saved value where it compares the text shown, so the section that
+/// carries the pick into the data was never added. Opened, such a file gets what picking the entry gives now. One whose
+/// section of the data holds something else is left alone: its scripts would take that away.
+#[test]
+fn xfa_picks_whose_scripts_an_earlier_version_misled_reach_the_data() {
+    let xdp = r#"<?xml version="1.0" encoding="UTF-8"?><xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="delivery" layout="tb"><bind match="dataRef" ref="$.delivery"/>
+<field name="how" w="2in" h="0.3in"><bind match="none"/><event activity="initialize"><script contentType="application/x-javascript">this.clearItems(); this.addItem("By post", "post"); this.addItem("By e-mail", "email");</script></event><event activity="change"><script contentType="application/x-javascript">
+this.parent._by_post.setInstances(0); this.parent._by_email.setInstances(0);
+if (xfa.event.newText == "By post") { this.parent._by_post.setInstances(1); this.parent.by_post.other.rawValue = "address"; }
+if (xfa.event.newText == "By e-mail") { this.parent._by_email.setInstances(1); }</script></event><ui><choiceList/></ui></field>
+<subform name="by_post" layout="tb"><occur min="0"/><bind match="none"/><field name="other" w="2in" h="0.3in"><bind match="dataRef" ref="$.other"/><ui><textEdit/></ui></field></subform>
+<subform name="by_email" layout="tb"><occur min="0"/><bind match="none"/><field name="email" w="2in" h="0.3in"><bind match="dataRef" ref="$.email"/><ui><textEdit/></ui></field></subform>
+</subform></subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let delivery = |saved: &[u8]| {
+        let cos = pdfcraft_cos::Document::open(saved.to_vec().into()).unwrap();
+        let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).unwrap();
+        ["how", "other", "email"]
+            .map(|n| data.value_at(&[("form".to_string(), 0), ("delivery".to_string(), 0), (n.to_string(), 0)]).unwrap_or_default())
+    };
+    let blank = s.open("blank.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let laid_out = s.save_bytes(blank).unwrap();
+    let mut older = |values: &[(&str, &str)]| {
+        let mut cos = pdfcraft_cos::Document::open(laid_out.to_vec().into()).unwrap();
+        let ops: Vec<_> = values
+            .iter()
+            .map(|(n, v)| pdfcraft_xfa::DataOp::Value { path: ["form", "delivery", n].map(|n| (n.to_string(), 0)).to_vec(), text: v.to_string() })
+            .collect();
+        pdfcraft_xfa::write_data_ops(&mut cos, &ops, None).unwrap();
+        let bytes = pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap();
+        let id = s.open("older.pdf", None, Arc::new(bytes), None).expect("opens");
+        let shown = s.get(id).unwrap().form.iter().find(|f| f.name == "how").unwrap().value.concat();
+        (shown, delivery(&s.save_bytes(id).unwrap()))
+    };
+    let (shown, data) = older(&[("how", "post")]);
+    assert_eq!((shown.as_str(), data), ("post", ["", "address", ""].map(String::from)));
+    let (shown, data) = older(&[("how", "post"), ("email", "a@example.com")]);
+    assert_eq!((shown.as_str(), data), ("post", ["", "", "a@example.com"].map(String::from)));
+}
+
 #[test]
 fn xfa_inactive_containers_skip_events_until_reactivated() {
     let template = pdfcraft_xfa::fixtures::scripted_template()
