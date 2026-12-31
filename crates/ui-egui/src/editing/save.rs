@@ -71,6 +71,16 @@ pub struct PendingLock {
     failed: SaveThen,
 }
 
+/// A save that waits for the form script running on its document: saving changes the document (what is typed is
+/// committed, the form's own save scripts run), and the script's work would then be thrown away.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct HeldSave {
+    id: DocId,
+    target: SaveTarget,
+    after: SaveThen,
+    failed: SaveThen,
+}
+
 /// The save under way. The framework's save flow runs one at a time, so one slot holds what the
 /// request needs across the passes its picker or changed-on-disk question takes.
 pub struct PendingSave {
@@ -132,6 +142,13 @@ impl PdfCraftApp {
         after: impl FnOnce(&mut Self, &egui::Context) + 'static,
         failed: impl FnOnce(&mut Self, &egui::Context) + 'static,
     ) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(id) = self.views.get(index).map(|v| v.id)
+            && self.script_runs_on(id)
+        {
+            self.saves_after_script.push(HeldSave { id, target, after: Box::new(after), failed: Box::new(failed) });
+            return false;
+        }
         // What's typed in a field is part of what's saved (#166).
         if let Some(id) = self.views.get(index).map(|v| v.id)
             && !self.commit_typing_in(ctx, id)
@@ -192,6 +209,20 @@ impl PdfCraftApp {
             browser: None,
         };
         self.start_save(ctx, pending, name, path, saved, target)
+    }
+
+    /// Start the saves whose document no form script runs on any more ([`HeldSave`]). Called each pass.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn start_saves_after_script(&mut self, ctx: &egui::Context) {
+        for held in std::mem::take(&mut self.saves_after_script) {
+            if self.script_runs_on(held.id) {
+                self.saves_after_script.push(held);
+            } else if let Some(index) = self.asking_tab(held.id) {
+                self.save_then(ctx, index, held.target, held.after, held.failed);
+            } else {
+                (held.failed)(self, ctx);
+            }
+        }
     }
 
     /// Hands the save to the framework's save flow: the picker, the changed-on-disk question, then the write.

@@ -554,6 +554,9 @@ pub struct PdfCraftApp {
     pub(crate) save_flow: craft::dialogs::save::SaveFlow<DocId>,
     /// A save waiting for the answer to a question it asked.
     pub(crate) pending_save: Option<editing::save::PendingSave>,
+    /// Saves asked for while a form script ran on their document: they start when it ends.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) saves_after_script: Vec<editing::save::HeldSave>,
     /// Folders pinned to Home, and what they held when last listed.
     pub pinned: folders_ui::PinnedFolders,
     /// The pinned folders being listed off the UI thread.

@@ -579,6 +579,11 @@ impl PdfCraftApp {
         }
     }
 
+    /// Whether a form script is running on document `id`.
+    pub(crate) fn script_runs_on(&self, id: DocId) -> bool {
+        self.script_pending.as_ref().is_some_and(|p| p.run.id == id)
+    }
+
     /// Receive worker prompts/results and invalidate stale or timed-out interactions before applying their edits.
     pub(crate) fn poll_script_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut pending) = self.script_pending.take() else { return };
@@ -815,6 +820,39 @@ mod review13_ui_tests {
             assert_eq!(info.attachments.len(), attached);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A save asked for while a form button's script runs waits for it: what the script did is in the saved file.
+    #[test]
+    fn a_save_waits_for_the_forms_script() {
+        let ctx = egui::Context::default();
+        let path = std::env::temp_dir().join(format!("pdfcraft-save-after-script-{}.pdf", std::process::id()));
+        let form = pdfcraft_xfa::fixtures::shell(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet><pageArea><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+<field name="add" w="100pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">event.target.createDataObject("made.txt", "made up");</script></event></field>
+<event activity="preSave"><script contentType="application/x-javascript">form.saved.rawValue = "yes";</script></event>
+<field name="saved" w="100pt" h="20pt"><ui><textEdit/></ui></field>
+</subform></template></xdp:xdp>"#,
+        );
+        let (mut app, _) = app(&ctx);
+        app.open_bytes(&ctx, "form.pdf", Some(path.to_string_lossy().into_owned()), form).unwrap();
+        let id = app.active_ids().unwrap().1;
+        assert!(app.start_ui_script(id, "", Some("add"), None));
+        assert!(!app.save_active(&ctx, craft::dialogs::save::SaveTarget::InPlace), "not while the script runs");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !app.saves_after_script.is_empty() && Instant::now() < deadline {
+            app.poll_script_dialog(&ctx);
+            app.start_saves_after_script(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // The scripted file service writes no real file: read what the save wrote.
+        let saved = app.session.get(id).unwrap().saved_bytes().to_vec();
+        let (mut check, _) = self::app(&ctx);
+        check.open_bytes(&ctx, "again.pdf", None, saved).unwrap();
+        let again = check.active_ids().unwrap().1;
+        let names: Vec<_> = check.session.get(again).unwrap().info.attachments.iter().map(|a| a.name.clone()).collect();
+        assert_eq!(names, ["made.txt"]);
     }
 
     /// Refused clicks and execution/prompt timeouts are visible, while stale runs stay silent.

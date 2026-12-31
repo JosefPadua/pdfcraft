@@ -424,6 +424,8 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             save_flow: Default::default(),
             pending_save: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            saves_after_script: Vec::new(),
             pinned: Default::default(),
             pinned_tools: Vec::new(),
             script_messages: std::collections::VecDeque::new(),
@@ -864,6 +866,7 @@ impl PdfCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_script_dialog(ctx);
+        self.start_saves_after_script(ctx);
         // Notices raised outside `ui` (opened files, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);
         i18n::set_current(lang);
