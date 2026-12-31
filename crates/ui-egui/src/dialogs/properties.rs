@@ -263,6 +263,8 @@ impl PdfCraftApp {
             }
             PropertiesDialog::new(PROPERTIES_KEY, tl!("Document Properties").to_string(), tabs, Bind::bound(fields))
                 .into_param_dialog()
+                // Most tabs are plain rows with no scrolling of their own: the dialog scrolls when the window is too low.
+                .collection_body(false)
                 .row_gap(Gap::Item)
                 .shaped(|dialog| dialog.roomy(true).least_width(LeastWidth::WideDialog).initial_focus(Initial::Keep))
         })

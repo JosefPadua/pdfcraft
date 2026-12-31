@@ -115,3 +115,40 @@ fn page_hover_cursors_stay_off_while_a_dialog_is_open() {
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "nothing under the dialog's backdrop can be clicked");
 }
+
+/// In a window lower than the tab, every control can be scrolled clear of the buttons and none stays under them.
+#[test]
+fn a_tab_taller_than_the_window_scrolls_above_the_buttons() {
+    for dialog in ["advanced", "optimize"] {
+        let mut h = Harness::builder().with_size(egui::vec2(1000.0, 560.0)).build_eframe(|cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture()).unwrap();
+            app.set_option(&egui::Context::default(), "dialog", dialog).unwrap();
+            app
+        });
+        h.run_steps(4);
+        let lowest = |h: &Harness<'_, PdfCraftApp>| {
+            let card = h.get_by_role(Role::Dialog);
+            [Role::TextInput, Role::ComboBox, Role::SpinButton]
+                .into_iter()
+                .flat_map(|role| card.query_all_by_role(role))
+                .map(|n| n.rect().bottom())
+                .fold(0.0, f32::max)
+        };
+        let buttons = h.get_by_role(Role::Dialog).get_by_role_and_label(Role::Button, "OK").rect().top();
+        assert!(lowest(&h) > buttons, "{dialog} is taller than the window, or this checks nothing");
+        h.hover_at(dialog_rect(&h).center());
+        h.run_steps(2);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Trackpad,
+        });
+        h.run_steps(20);
+        assert!(lowest(&h) <= buttons, "{dialog}: the last control ends at {}, under the buttons at {buttons}", lowest(&h));
+    }
+}
