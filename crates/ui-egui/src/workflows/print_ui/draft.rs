@@ -26,6 +26,14 @@ pub enum Handling {
 /// The percent a custom scale can be (the dialog's field and a saved setting).
 pub const CUSTOM_SCALE: std::ops::RangeInclusive<f64> = 1.0..=1000.0;
 
+/// How many sheets of paper a print takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaperCount {
+    Exactly(u64),
+    /// The printer's own two-sided setting applies, which PdfCraft doesn't know: this many when it prints one-sided.
+    AtMost(u64),
+}
+
 /// The resolutions the Print dialog offers for Print as image, in dots per inch.
 pub const IMAGE_DPI: [f64; 3] = [150.0, 300.0, 600.0];
 
@@ -585,7 +593,7 @@ impl PrintDraft {
     }
 
     /// Whether multiple pages per sheet should be cut and stacked into sorted piles.
-    fn cut_and_stack(&self) -> bool {
+    pub(super) fn cut_and_stack(&self) -> bool {
         self.handling == Handling::Multiple && self.order == PageOrder::CutStack
     }
 
@@ -609,6 +617,31 @@ impl PrintDraft {
         }
     }
 
+    /// Two-sided as the job asks for it; `None` leaves it to the printer. Cut and stack needs single-sided sheets,
+    /// whatever the printer's default; a booklet decides two-sided itself (#2707), as far as the driver takes it
+    /// (#5772), leaving the Two-sided choice as it was.
+    fn job_duplex(&self) -> Option<spool::Duplex> {
+        if self.cut_and_stack() {
+            Some(spool::Duplex::Off)
+        } else if self.handling == Handling::Booklet {
+            print::booklet_job_duplex(self.booklet_subset, self.printer_two_sided())
+        } else {
+            self.chosen_duplex()
+        }
+    }
+
+    /// The paper that `sides` printed sides take in all copies; each copy starts on a sheet of its own. `None` for Save
+    /// as PDF, which takes none, and for the browser, whose own dialog sets the copies and the sides.
+    pub fn sheets_of_paper(&self, sides: usize) -> Option<PaperCount> {
+        self.printer.as_deref().filter(|p| *p != crate::web_print::BROWSER_PRINTER)?;
+        let all_copies = |sheets: usize| u64::from(self.copies.max(1)).saturating_mul(sheets as u64);
+        Some(match self.job_duplex() {
+            Some(spool::Duplex::LongEdge | spool::Duplex::ShortEdge) => PaperCount::Exactly(all_copies(sides.div_ceil(2))),
+            None if sides > 1 => PaperCount::AtMost(all_copies(sides)),
+            Some(spool::Duplex::Off) | None => PaperCount::Exactly(all_copies(sides)),
+        })
+    }
+
     /// The spooler job for this print: the dialog's copies, two-sided and colour settings, the
     /// driver options changed from the printer's defaults, and the chosen paper.
     pub fn job(&self, title: &str) -> spool::Job {
@@ -616,16 +649,7 @@ impl PrintDraft {
             printer: self.printer.clone(),
             copies: self.copies.max(1),
             collate: self.collate,
-            // Cut and stack needs single-sided sheets, whatever the printer's default; a booklet
-            // decides two-sided itself (#2707), as far as the driver takes it (#5772), leaving the
-            // Two-sided choice as it was.
-            duplex: if self.cut_and_stack() {
-                Some(spool::Duplex::Off)
-            } else if self.handling == Handling::Booklet {
-                print::booklet_job_duplex(self.booklet_subset, self.printer_two_sided())
-            } else {
-                self.chosen_duplex()
-            },
+            duplex: self.job_duplex(),
             scaling: spool::Scaling::Exact,
             grayscale: print::driver_needs_grayscale(self.grayscale, self.raster().as_ref()),
             // Set when the copy sent is made grey (`spooler_copy`, #5806).
@@ -706,5 +730,26 @@ mod private_driver_tests {
         draft.printer = None;
         assert!(draft.job("fixture").driver_settings.is_none());
         assert!(PrintDraft::default().driver_settings.is_none());
+    }
+
+    /// The paper count follows what the job asks the printer for: half the sides, rounded up for each copy, when it
+    /// prints two-sided, and only an upper bound while the printer's own setting decides.
+    #[test]
+    fn the_paper_count_follows_two_sided_and_copies() {
+        let mut d = PrintDraft { printer: Some("Office".into()), duplex: Some(spool::Duplex::Off), ..PrintDraft::default() };
+        assert_eq!(d.sheets_of_paper(5), Some(PaperCount::Exactly(5)));
+        d.duplex = Some(spool::Duplex::LongEdge);
+        assert_eq!(d.sheets_of_paper(5), Some(PaperCount::Exactly(3)));
+        d.copies = 2;
+        assert_eq!(d.sheets_of_paper(5), Some(PaperCount::Exactly(6)), "a copy never starts on the back of the one before");
+        d.duplex = None;
+        assert_eq!(d.sheets_of_paper(5), Some(PaperCount::AtMost(10)));
+        assert_eq!(d.sheets_of_paper(1), Some(PaperCount::Exactly(2)), "one side is one sheet either way");
+        d.handling = Handling::Booklet;
+        assert_eq!(d.sheets_of_paper(4), Some(PaperCount::Exactly(4)), "a booklet prints both sides whatever is chosen");
+        d.booklet_subset = BookletSubset::FrontOnly;
+        assert_eq!(d.sheets_of_paper(2), Some(PaperCount::Exactly(4)), "one side of it at a time");
+        d.printer = None;
+        assert_eq!(d.sheets_of_paper(5), None, "Save as PDF takes no paper");
     }
 }

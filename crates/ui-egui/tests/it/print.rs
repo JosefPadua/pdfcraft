@@ -247,9 +247,9 @@ impl Rig {
         (fields["sheet"].as_u64().unwrap_or(0), fields["sheets"].as_u64().unwrap_or(0))
     }
 
-    /// Whether the dialog shows the note row with this key.
-    pub(crate) fn has_note(&self, key: &str) -> bool {
-        self.listed()["notes"].as_array().is_some_and(|notes| notes.iter().any(|n| n == key))
+    /// Whether the dialog shows a note with this text in it.
+    pub(crate) fn has_note(&self, text: &str) -> bool {
+        self.query_by_label_contains(text).is_some()
     }
 
     /// Whether the preview shows why the draft can't print a document of `pages` pages, as the draft gives the reason.
@@ -758,7 +758,7 @@ fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
     }
     h.run_steps(2);
     assert_eq!(h.pager(), (1, 3));
-    assert!(h.has_note("note.cut_stack"));
+    assert!(h.has_note("then stack the piles"));
     h.get_by_role_and_label(Role::Button, "Next").click();
     h.run_steps(2);
     assert_eq!(h.pager(), (2, 3));
@@ -773,6 +773,34 @@ fn cut_stack_dialog_previews_saves_and_refuses_duplex() {
     assert!(!h.is_open());
     let printed = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
     assert_eq!(pdfcraft_model::pages(&printed).len(), 3);
+}
+
+/// Several pages on a sheet are small in the preview, and the pager counts printed sides: the line under it says which
+/// pages the shown sheet holds, and how much paper the job takes on a printer.
+#[test]
+fn the_preview_says_which_pages_a_sheet_holds_and_the_paper_it_takes() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let bytes = h.state().session.create_blank(200.0, 300.0, 9).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "numbered.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.set("duplex", json!("long_edge"));
+    h.set("handling", json!("multiple"));
+    h.set("per_sheet", json!("4"));
+    assert_eq!(h.pager(), (1, 3));
+    h.get_by_label_contains("Pages 1-4 · 2 sheets of paper");
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Next").click();
+        h.run_steps(2);
+    }
+    h.get_by_label_contains("Page 9 · 2 sheets of paper");
+    h.pick(None);
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("of paper").is_none(), "Save as PDF takes no paper");
 }
 
 #[test]
@@ -802,6 +830,21 @@ fn custom_pages_per_sheet_takes_columns_by_rows() {
     // A count outside 1 to 99 (set through the control channel) is explained, not drawn.
     h.state_mut().print_draft.rows = 0;
     assert!(h.state().print_draft.settings(4, &[]).is_err());
+}
+
+/// The columns and rows of a custom grid are counts: "2 col" is a width in columns of text, and rows are no columns.
+#[test]
+fn a_custom_grid_counts_its_columns_and_rows_without_a_unit() {
+    let mut h = harness();
+    h.open();
+    h.set("handling", json!("multiple"));
+    h.set("per_sheet", json!("custom"));
+    h.run_steps(2);
+    for name in ["Columns", "Rows"] {
+        let node = h.get_by_role_and_label(Role::SpinButton, name);
+        let shown = node.accesskit_node().value().unwrap_or_default();
+        assert!(!shown.is_empty() && shown.chars().all(|c| c.is_ascii_digit()), "{name}: {shown}");
+    }
 }
 
 /// A Save as PDF whose pick or write fails leaves the dialog open with its settings, and the held OK refused.
@@ -982,8 +1025,27 @@ fn custom_page_cannot_silently_match_a_standard_paper() {
     assert_eq!(h.state().print_draft.size, before.size);
 }
 
-/// The key of the note that points a driver without two-sided settings to its Properties.
-const TWO_SIDED_NOTE: &str = "note.duplex";
+/// A dimmed button can't be reached with the keyboard, so why it is dimmed stands in the dialog, and only then.
+#[test]
+fn a_dimmed_paper_button_says_why() {
+    let mut h = harness();
+    h.open();
+    h.pick(None);
+    let dimmed = |h: &Rig, name: &str| h.get_by_role_and_label(Role::Button, name).accesskit_node().is_disabled();
+    let says = |h: &Rig, why: &str| h.query_by_label_contains(why).is_some();
+    assert!(dimmed(&h, "Page Setup…") && says(&h, "Save as PDF has no printer settings"));
+    // The 300 x 400 pt fixture is not a standard sheet.
+    assert!(dimmed(&h, "Match page at 100%") && says(&h, "size of any standard or printer paper"));
+    let letter = h.state().session.create_blank(612.0, 792.0, 1).unwrap();
+    h.close();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "letter.pdf", None, letter.as_ref().clone()).unwrap();
+    h.open();
+    assert!(!dimmed(&h, "Match page at 100%") && !says(&h, "size of any standard or printer paper"));
+}
+
+/// From the note that points a driver without two-sided settings to its Properties.
+const TWO_SIDED_NOTE: &str = "driver doesn't take two-sided settings";
 
 /// Windows' printer list doesn't say which drivers take two-sided settings: reading a printer
 /// Windows can't reach takes it about 48 s (#2192). The dialog lists every printer at once and
@@ -1027,6 +1089,25 @@ fn a_printer_without_two_sided_printing_points_to_its_properties() {
     h.pick(Some("Office PS"));
     h.settle();
     assert!(h.has_note(TWO_SIDED_NOTE));
+}
+
+/// What the dialog has to say about the job stands together under the preview, not among the controls, and stays there
+/// while a page range nobody can print takes the sheet's place.
+#[test]
+fn notes_about_the_job_stand_under_the_preview() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    h.state_mut().two_sided_source = Some(Arc::new(|_: &str| Some(false)));
+    h.open();
+    h.settle();
+    for range in ["1", "99"] {
+        h.set("range", json!(range));
+        let pager = h.get_by_role_and_label(Role::Button, "Next").rect();
+        for note in [TWO_SIDED_NOTE, "PDF page: "] {
+            let note = h.get_by_label_contains(note).rect();
+            assert!(note.top() >= pager.bottom(), "{note:?} under the pager {pager:?}, range {range}");
+        }
+    }
 }
 
 /// A list that already says which drivers take two-sided settings is used as it is: no driver is
@@ -1138,7 +1219,7 @@ fn an_empty_printer_list_says_none_were_found() {
     assert!(h.hosted().state().discovering(), "the dialog doesn't wait for the printers");
     h.settle();
     assert!(!h.hosted().state().discovering());
-    assert!(h.has_note("note.no_printers"));
+    assert!(h.has_note("No printers were found"));
     h.pick(None);
     assert!(h.hosted().state().ready(), "Save as PDF needs no printer");
     assert!(matches!(h.ok(), None | Some(HeldOk::Accepted)));
@@ -1946,6 +2027,27 @@ fn a_booklet_decides_two_sided_itself() {
     h.state_mut().print_draft.set_handling(PrintHandling::Size);
     h.run_steps(2);
     assert_eq!(h.state().print_draft.job("x").duplex, Some(Duplex::LongEdge), "back to the choice");
+}
+
+/// A layout offers Orientation only where it turns the sheet: a booklet is folded down the middle of a landscape sheet
+/// whichever is chosen, and the choice is still there for the other layouts.
+#[test]
+fn orientation_is_offered_only_where_it_turns_the_sheet() {
+    use pdfcraft_engine::print::{Orientation, layout};
+    let mut h = harness();
+    h.open();
+    h.set("orientation", json!("portrait"));
+    for handling in ["size", "poster", "multiple", "booklet", "label"] {
+        h.set("handling", json!(handling));
+        let turned = |orientation| {
+            let mut d = h.state().print_draft.clone();
+            d.orientation = orientation;
+            layout(&[(300.0, 400.0)], &d.settings(1, &[]).unwrap()).unwrap()[0].size
+        };
+        let turns = turned(Orientation::Portrait) != turned(Orientation::Landscape);
+        assert_eq!(h.query_by_label("Portrait").is_some(), turns, "{handling}");
+    }
+    assert_eq!(h.state().print_draft.orientation, Orientation::Portrait, "the choice is kept");
 }
 
 /// #5861: The print dialog supports all papers detected from the printer driver, matches custom

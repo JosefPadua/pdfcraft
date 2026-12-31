@@ -7,7 +7,7 @@
 use craft::print::ui::PrintSection;
 use craft_ui::buttons::Button;
 use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, clicked};
+use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, WrapWidth, clicked};
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -106,12 +106,12 @@ fn unit_kind(unit: Unit) -> UnitKind {
     }
 }
 
-/// A row of push buttons; a press files its id as the dialog's action. Each button is the id, its caption, whether it is
-/// enabled and its tooltip.
+/// A row of push buttons, on as many lines as the column needs; a press files its id as the dialog's action. Each button
+/// is the id, its caption, whether it is enabled and its tooltip.
 fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, Option<Label>)>) -> Param {
     Param::custom(key, label, move |ui, _, cx| {
         let mut last = None;
-        Row::new().show(ui, |ui, _| {
+        Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
             for (id, text, enabled, tip) in &buttons {
                 let mut button = Button::new(text.clone()).enabled(*enabled).id_salt(*id);
                 if let Some(tip) = tip {
@@ -156,10 +156,9 @@ fn handling_tabs(d: &PrintDraft) -> Param {
     .full_width()
 }
 
-/// The dialog's sections for this draft. `has_area` offers the selected area; `no_printers` says the spooler listed
-/// none.
-pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area: bool, no_printers: bool) -> Vec<PrintSection> {
-    let mut sections = vec![paper_section(d, sizes, units, no_printers)];
+/// The dialog's sections for this draft. `has_area` offers the selected area.
+pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area: bool) -> Vec<PrintSection> {
+    let mut sections = vec![paper_section(d, sizes, units)];
     if d.show_driver_options
         && let Some(section) = driver_section(d)
     {
@@ -200,7 +199,7 @@ fn names_a_size(name: &str) -> bool {
     })
 }
 
-fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers: bool) -> PrintSection {
+fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit) -> PrintSection {
     let detecting = d.papers_loading();
     // Each paper is keyed by its name, which no two papers share: a list that changes under the
     // dialog (a printer's own sizes arriving) leaves a pick on the paper it named.
@@ -220,22 +219,29 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         paper = paper.disabled_option("detecting", lbl(tl!("The printer's paper sizes are still being read")));
     }
     let browser = d.printer.as_deref() == Some(crate::web_print::BROWSER_PRINTER);
-    let has_printer = d.printer.is_some() && !browser;
-    let page_setup_tip = if spool::HAS_PRINTER_PREFERENCES {
-        tl!("Selects paper size and orientation from the printer driver. For paper tray, print quality or other driver defaults, use Properties…")
+    let no_page_setup = if d.printer.is_none() {
+        Some(tl!("Save as PDF has no printer settings."))
     } else {
-        tl!("Page setup dialog is not available on this system.")
+        (browser || !spool::HAS_PRINTER_PREFERENCES).then(|| tl!("Page setup dialog is not available on this system."))
     };
+    let page_setup_tip = no_page_setup.unwrap_or_else(|| {
+        tl!("Selects paper size and orientation from the printer driver. For paper tray, print quality or other driver defaults, use Properties…")
+    });
     let mut buttons = vec![("custom", lbl(tl!("Custom…")), true, Some(lbl(tl!("Add a paper size of your own to the list"))))];
     if d.paper_is_custom() {
         buttons.push(("paper.remove", lbl(tl!("Remove")), true, Some(lbl(tl!("Take this paper size off the list")))));
     }
-    buttons.push(("paper.setup", lbl(tl!("Page Setup…")), has_printer && spool::HAS_PRINTER_PREFERENCES, Some(lbl(page_setup_tip))));
+    buttons.push(("paper.setup", lbl(tl!("Page Setup…")), no_page_setup.is_none(), Some(lbl(page_setup_tip))));
     let source = sizes.get(d.current_page).copied();
+    let mut no_match = None;
     if let Some(source) = source {
-        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
+        no_match = d.matching_paper(source).is_none().then(|| tl!("This page isn't the size of any standard or printer paper."));
+        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), no_match.is_none(), no_match.map(lbl)));
     }
     let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
+    // A dimmed button takes no keyboard focus, so its tooltip alone would leave the reason to the mouse.
+    params.extend(no_page_setup.map(|why| note("note.page_setup", why)));
+    params.extend(no_match.map(|why| note("note.paper_match", why)));
 
     let sides = (0.0, crate::print_paper::MAX_SIDE * units.per_point());
     let kind = unit_kind(units);
@@ -253,27 +259,6 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
         .visible_when("custom_open", true),
     );
 
-    if let Some(source) = source {
-        params.push(note("note.pdf_page", crate::i18n::fmt(tl!("PDF page: {size}"), &[("size", &units.size(source.0, source.1))])));
-    }
-    // Windows says which drivers can't print two-sided as they're asked; they keep their own setting.
-    if d.printer_two_sided() == Some(false) {
-        params.push(note(
-            "note.duplex",
-            tl!("This printer's driver doesn't take two-sided settings from other programs, so its own setting applies. Change it in Properties…"),
-        ));
-    }
-    if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
-        params.push(note("note.error", crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
-    }
-    // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
-    // thing PdfCraft can do.
-    if no_printers {
-        params.push(note(
-            "note.no_printers",
-            tl!("No printers were found. Check that the printer is installed and the print spooler is running, then open Print again."),
-        ));
-    }
     PrintSection::new(lbl(tl!("Paper")), params).untitled()
 }
 
@@ -387,8 +372,10 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     let per = if d.custom_grid { CUSTOM_GRID.to_owned() } else { d.per_sheet.to_string() };
     params.push(multiple(choice("per_sheet", row_label(tl!("Pages per sheet:")), per_sheet, &per)));
     let grid = (1.0, print::MAX_GRID as f64);
-    params.push(multiple(number("cols", lbl(tl!("Columns")), grid, d.cols as f64, 1.0, 0, UnitKind::Columns)).visible_when("per_sheet", CUSTOM_GRID));
-    params.push(multiple(number("rows", lbl(tl!("Rows")), grid, d.rows as f64, 1.0, 0, UnitKind::Columns)).visible_when("per_sheet", CUSTOM_GRID));
+    // Plain counts: the unit "col" is a width in columns of text.
+    let count = |key: &str, label: Label, value: usize| Param::new(key, label, ParamKind::number(Some(grid.0), Some(grid.1), value as f64, 1.0, 0));
+    params.push(multiple(count("cols", lbl(tl!("Columns")), d.cols)).visible_when("per_sheet", CUSTOM_GRID));
+    params.push(multiple(count("rows", lbl(tl!("Rows")), d.rows)).visible_when("per_sheet", CUSTOM_GRID));
     let order = options(
         &ORDER,
         vec![
@@ -402,13 +389,6 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     params.push(multiple(choice("order", row_label(tl!("Page order:")), order, id_of(&ORDER, d.order))));
     params.push(multiple(check("border", lbl(tl!("Print page border")), d.border)));
     params.push(multiple(check("auto_rotate", lbl(tl!("Auto-rotate pages")), d.auto_rotate)));
-    params.push(
-        multiple(note(
-            "note.cut_stack",
-            tl!("Print single-sided. Keep the sheets in order, cut at the marks, then stack the piles left to right, top to bottom."),
-        ))
-        .visible_when("order", "cut_stack"),
-    );
 
     let subset = options(
         &BOOKLET,
@@ -435,7 +415,11 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
             (Orientation::Landscape, lbl(tl!("Landscape"))),
         ],
     );
-    params.push(radio("orientation", row_label(tl!("Orientation:")), orientation, id_of(&ORIENTATION, d.orientation)));
+    // A booklet's sheets are always landscape, folded down the middle.
+    params.push(
+        radio("orientation", row_label(tl!("Orientation:")), orientation, id_of(&ORIENTATION, d.orientation))
+            .visible_when_in("handling", HANDLING.iter().filter(|(h, _)| *h != Handling::Booklet).map(|(_, id)| *id)),
+    );
     PrintSection::new(lbl(tl!("Page Sizing & Handling")), params)
 }
 
@@ -719,7 +703,7 @@ mod tests {
         d.papers.push(("Letter 8.5\" x 11\"".into(), size));
         d.papers.push(("A4 (Borderless)".into(), size));
         for units in Unit::ALL {
-            let section = paper_section(&d, &[], units, false);
+            let section = paper_section(&d, &[], units);
             let paper = section.params.iter().find(|p| p.key == "paper").unwrap();
             let ParamKind::Choice { options, .. } = &paper.kind else { panic!("the papers are a list") };
             let label = |name: &str| options.iter().find(|(id, _)| id == name).unwrap().1.as_str().to_owned();
