@@ -11,10 +11,10 @@ use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
 use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer};
+use craft::ui::contract::{Bind, CaptionColumn, Entry, LabelKind, Props, Show, ShowContainer, SideLabel};
 use craft::ui::dialog::{DialogResult, StackDialog, dialog_id};
 use craft::ui::display::Text;
-use craft::ui::layout_components::Row;
+use craft::ui::form::Field;
 use craft::ui::patterns::form_dialogs::{
     DialogFields, FieldValue, HostedParamDialog, PagerStep, PagerUnit, PanePager, Param, ParamDialog, ParamKind, ParamResult, PreviewState,
     SharedOverlay,
@@ -31,6 +31,7 @@ use pdfcraft_engine::{Backdrop, Background, DocId, Edit, FontFamily, HeaderFoote
 
 use super::marks_picture::{FileKey, Glass, Layer, PICTURE_SIDE, Picture, PictureMark, Rendered};
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 
 /// How far a watermark may be moved from the page centre, in points.
 const MAX_OFFSET: f64 = 20_000.0;
@@ -776,7 +777,6 @@ fn rotation_presets() -> Param {
         shown.response
     })
     .companions(["wm.rotation"])
-    .beside_previous()
 }
 
 /// The six text boxes of Header & Footer: the box with focus is kept under `hf.focused`, which
@@ -873,7 +873,10 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
         }
         MarkKind::Watermark => {
             let source = [("text".to_string(), tl!("Text").to_string()), ("file".to_string(), tl!("File").to_string())];
-            rows.push(Param::new("source", tl!("Source"), ParamKind::radio(source.map(|(i, l)| (i, l.into())).to_vec(), Some("text".into()))));
+            rows.push(
+                Param::new("source", tl!("Source"), ParamKind::radio(source.map(|(i, l)| (i, l.into())).to_vec(), Some("text".into())))
+                    .options_after_caption(),
+            );
             file_rows(&mut rows);
             let label = tl!("Text");
             rows.push(
@@ -881,34 +884,48 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
                     let text = fields.text(WATERMARK_TEXT_KEY).unwrap_or_default().to_owned();
                     // The caption stands beside the field, as every other row's does: a custom row's own
                     // caption would head it, so the row spans the form and names itself.
-                    let field = Row::new().show(ui, |ui, _| {
-                        Text::new(label).show(ui);
-                        // Scroll the text within the field so it cannot push other rows out of view.
-                        TextField::new(label, craft::ui::contract::Bind::given(text.clone()))
-                            .id_salt("text")
-                            .lines(2)
-                            .max_lines(2)
-                            .placeholder("CONFIDENTIAL")
-                            .show(ui)
+                    let mut shown = None;
+                    let field = Field::new(label).show(ui, |ui, _| {
+                        // Scroll the text within the field so it cannot push other rows out of view. The caption lines up
+                        // with the first line of its control's text, scrolled out of view too, and would push the field
+                        // down by all of it: a field of its own around the text keeps that line from the caption.
+                        Field::new("").side(SideLabel::new().kind(LabelKind::Hidden)).show(ui, |ui, _| {
+                            shown = Some(
+                                TextField::new(label, craft::ui::contract::Bind::given(text.clone()))
+                                    .id_salt("text")
+                                    .lines(2)
+                                    .max_lines(2)
+                                    .placeholder("CONFIDENTIAL")
+                                    .show(ui),
+                            );
+                        });
                     });
-                    if let Some(text) = field.inner.as_ref().and_then(|shown| shown.value()) {
+                    if let Some(text) = shown.as_ref().and_then(|shown| shown.value()) {
                         fields.set(WATERMARK_TEXT_KEY, FieldValue::Text(text.clone()));
                     }
-                    field.inner.map_or(field.output, |shown| shown.response)
+                    shown.map_or(field.output, |shown| shown.response)
                 })
                 .full_width()
                 .opens_with(FieldValue::Text(String::new()))
-                .enabled_when("source", "text"),
+                .visible_when("source", "text"),
             );
-            rows.push(Param::new("wm.fit", tl!("Fit to page"), ParamKind::bool(true)).enabled_when("source", "text"));
-            rows.push(Param::number("wm.size", tl!("Size"), 72.0, 1.0, 0).bounds(Some(6.0), Some(300.0)).enabled_when("wm.fit", false));
+            rows.push(look::check("wm.fit", tl!("Fit to page"), true).visible_when("source", "text"));
+            rows.push(
+                Param::number("wm.size", tl!("Size"), 72.0, 1.0, 0)
+                    .bounds(Some(6.0), Some(300.0))
+                    .enabled_when("wm.fit", false)
+                    .visible_when("source", "text"),
+            );
             rows.push(Param::new("marks.wm.colour", tl!("Colour"), ParamKind::color(None)));
             rows.push(Param::new("wm.rotation", tl!("Rotation"), ParamKind::angle(0.0)));
             rows.push(rotation_presets());
             rows.push(percent("wm.opacity", tl!("Opacity"), 100.0));
             let place =
                 [("behind".to_string(), tl!("Appear behind page").to_string()), ("above".to_string(), tl!("Appear on top of page").to_string())];
-            rows.push(Param::new("wm.behind", tl!("Location"), ParamKind::radio(place.map(|(i, l)| (i, l.into())).to_vec(), Some("behind".into()))));
+            rows.push(
+                Param::new("wm.behind", tl!("Location"), ParamKind::radio(place.map(|(i, l)| (i, l.into())).to_vec(), Some("behind".into())))
+                    .options_after_caption(),
+            );
             for (k, label) in [(0, tl!("Horizontal offset from centre")), (1, tl!("Vertical offset from centre"))] {
                 rows.push(
                     Param::number(format!("wm.offset.{k}"), label, 0.0, 1.0, 1).unit(UnitKind::Points).bounds(Some(-MAX_OFFSET), Some(MAX_OFFSET)),
@@ -927,7 +944,7 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
             rows.push(percent("bg.opacity", tl!("Opacity"), 100.0));
             // Offered only once the backdrop check finds a white backdrop: its label names the pages, and the pass
             // sets both from the check's results (`backdrop_rows`).
-            rows.push(Param::new("replace_backdrop", tl!("Replace it"), ParamKind::bool(true)).shown(false));
+            rows.push(look::check("replace_backdrop", tl!("Replace it"), true).shown(false));
         }
         MarkKind::PrinterMarks => {}
     }
@@ -1359,6 +1376,13 @@ impl PdfCraftApp {
             let mut dialog = ParamDialog::new(dialog_key(kind), heading.clone(), rows(kind, &geometry, which.as_deref()))
                 .values(craft::ui::contract::Bind::bound(fields))
                 .previews(true)
+                .env(|values| {
+                    // Up to four fields stand on a line of this dialog. A shared column of captions would set each far
+                    // from its caption.
+                    if kind == MarkKind::HeaderFooter {
+                        values.set(CaptionColumn::OWN);
+                    }
+                })
                 .ok_enabled(notes.ready)
                 .extra_buttons(if kind == MarkKind::HeaderFooter {
                     vec![

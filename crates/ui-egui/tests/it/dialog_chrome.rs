@@ -3,7 +3,7 @@
 use crate::support::AppHarness as _;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
 /// A one-page file.
@@ -114,4 +114,43 @@ fn page_hover_cursors_stay_off_while_a_dialog_is_open() {
     h.hover_at(field + egui::vec2(1.0, 0.0));
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "nothing under the dialog's backdrop can be clicked");
+}
+
+/// A field, a check box or an option starts where the first field of its dialog starts, whatever its caption's length.
+#[test]
+fn the_rows_of_a_dialog_start_in_one_column() {
+    let mut astray = Vec::new();
+    for (dialog, first) in [
+        ("convert-colours", "Grayscale"),
+        ("fix-hairlines", "Narrower than"),
+        ("recognize-text", "All pages"),
+        ("accessibility-options", "All pages"),
+    ] {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1400.0)).build_eframe(|cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+            app
+        });
+        h.run_steps(4);
+        h.set_option("dialog", dialog).unwrap();
+        h.run_steps(4);
+        let card = h.get_by_role(Role::Dialog);
+        let mut controls = Vec::new();
+        for role in [Role::CheckBox, Role::RadioButton, Role::ComboBox, Role::SpinButton, Role::TextInput] {
+            controls.extend(card.query_all_by_role(role).map(|n| (n.accesskit_node().label().unwrap_or_default(), n.rect())));
+        }
+        controls.retain(|(name, _)| !name.is_empty());
+        // A control after another on its line stands where the first leaves it.
+        let leads = |at: &egui::Rect| !controls.iter().any(|(_, r)| r.right() <= at.left() && r.y_range().contains(at.center().y));
+        let column = controls.iter().find(|(name, _)| name.starts_with(first)).unwrap_or_else(|| panic!("{dialog} has no {first}")).1.left();
+        // The frame around a group of rows sets its column in by the frame's margin.
+        for (name, rect) in controls.iter().filter(|(_, r)| leads(r)) {
+            if (rect.left() - column).abs() > 8.0 {
+                astray.push(format!("{dialog}: {name:?} at {} beside {column}", rect.left()));
+            }
+        }
+    }
+    assert!(astray.is_empty(), "rows out of the fields' column: {astray:#?}");
 }

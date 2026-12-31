@@ -11,6 +11,7 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, 
 use craft::ui::runtime::env::Label;
 
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 
 /// The dialog's key.
 const KEY: &str = "prepress.convert_colors";
@@ -75,14 +76,14 @@ fn params(count: usize, current: usize) -> Vec<Param> {
         (ConvertColoursDraft::target_id(ColourTarget::Cmyk).to_string(), tl!("CMYK").into()),
     ];
     vec![
-        Param::new("target", tl!("Convert to"), ParamKind::radio(target, Some("gray".to_string()))),
-        Param::read_only_text("target_note", "", tl!("By the standard device formulas; profiles are not applied.")).full_width(),
-        Param::new("preserve_black", tl!("Preserve black"), ParamKind::bool(true)),
-        Param::read_only_text("black_note", "", tl!("pure black stays 100% K or gray 0 instead of a mix")).full_width(),
-        Param::new("images", tl!("Pictures too"), ParamKind::bool(true)),
-        Param::read_only_text("images_note", "", tl!("re-encoded in the target space; JPEGs stay JPEG")).full_width(),
-        Param::new("annotations", tl!("Comments and form fields"), ParamKind::bool(true)),
-        Param::read_only_text("annotations_note", "", tl!("their appearances as well as the page")).full_width(),
+        Param::new("target", tl!("Convert to"), ParamKind::radio(target, Some("gray".to_string()))).options_after_caption(),
+        look::note_row("target_note", tl!("By the standard device formulas; profiles are not applied.")),
+        look::check("preserve_black", tl!("Preserve black"), true),
+        look::note_row("black_note", tl!("pure black stays 100% K or gray 0 instead of a mix")),
+        look::check("images", tl!("Pictures too"), true),
+        look::note_row("images_note", tl!("re-encoded in the target space; JPEGs stay JPEG")),
+        look::check("annotations", tl!("Comments and form fields"), true),
+        look::note_row("annotations_note", tl!("their appearances as well as the page")),
         PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo),
     ]
 }

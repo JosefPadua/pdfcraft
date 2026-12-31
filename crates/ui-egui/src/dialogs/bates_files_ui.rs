@@ -17,6 +17,7 @@ use pdfcraft_engine::{BATES_MAX_BYTES, BATES_MAX_FILES, BatesError, BatesFormat,
 use pdfcraft_render::OpenError;
 
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 
 /// The dialog's key.
 const KEY: &str = "edit.bates_files";
@@ -98,7 +99,7 @@ fn dialog(fields: &mut DialogFields, open: Vec<PathBuf>) -> ParamDialog<'_> {
     let positions = POSITIONS.iter().enumerate().map(|(i, name)| (i.to_string(), tl!(name).into())).collect();
     let places = vec![("beside".to_owned(), tl!("Beside each original").into()), ("folder".to_owned(), tl!("In a folder I choose").into())];
     let params = vec![
-        Param::files("files", tl!("Files, numbered in this order")).open_files(open),
+        Param::files("files", tl!("Files")).tooltip(tl!("Files, numbered in this order")).open_files(open),
         Param::new("prefix", tl!("Prefix"), ParamKind::text("")),
         Param::new("start", tl!("Start number"), ParamKind::int(Some(1), None, 1)),
         Param::new("digits", tl!("Digits"), ParamKind::int(Some(1), Some(i64::from(pdfcraft_engine::BATES_MAX_DIGITS)), 6)),
@@ -118,7 +119,7 @@ fn dialog(fields: &mut DialogFields, open: Vec<PathBuf>) -> ParamDialog<'_> {
             } else if let Some(first) = &first {
                 Text::new(crate::i18n::fmt(tl!("The first page is numbered {label}."), &[("label", first)])).shade(Shade::Muted).show(ui);
             }
-            Text::new(tl!("Numbered copies are written; the original files are not changed.")).show(ui);
+            look::note(ui, tl!("Numbered copies are written; the original files are not changed."));
         });
     if let Some(reason) = refusal {
         dialog = dialog.ok_reason(reason.into());

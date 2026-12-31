@@ -30,6 +30,7 @@ use pdfcraft_cos::ObjRef;
 use pdfcraft_engine::DocId;
 use pdfcraft_engine::a11y::{Category, Figure, Listing, MAX_STRUCTURE_ELEMENTS, Options, Report, Rule, Status};
 
+use crate::dialogs::look;
 use crate::{PdfCraftApp, PropsTab, RightPanel};
 
 /// The options dialog's settings (kept for the session, like Acrobat's).
@@ -142,15 +143,14 @@ fn options_dialog(fields: &mut DialogFields, pages: usize, current: usize) -> Pa
     let categories = Category::ALL.into_iter().map(|c| (category_id(c), tl!(c.label()).into())).collect();
     let mut params = vec![
         Param::section(tl!("Report Options")),
-        Param::new("create_report", tl!("Create accessibility report"), ParamKind::bool(false)),
+        look::check("create_report", tl!("Create accessibility report"), false),
         PageRangeOptions::param("range", tl!("Page Range"), pages, current, PageRangeChoices::FromTo),
         // Keyed apart from its changing label, so the section keeps its identity as the count moves.
         Param::new("section:checking", heading, ParamKind::Section),
         Param::new("category", tl!("Category:"), ParamKind::choice(categories, Some(category_id(Category::Document)))),
     ];
     for rule in Rule::ALL {
-        params
-            .push(Param::new(rule_key(rule), tl!(rule.description()), ParamKind::bool(true)).visible_when("category", category_id(rule.category())));
+        params.push(look::check(rule_key(rule), tl!(rule.description()), true).visible_when("category", category_id(rule.category())));
     }
     params.push(
         Param::custom("rules.all", tl!("Rules"), |ui, fields, _| {
@@ -171,7 +171,7 @@ fn options_dialog(fields: &mut DialogFields, pages: usize, current: usize) -> Pa
         })
         .companions(shown_rule_keys(fields)),
     );
-    params.push(Param::new("show_dialog", tl!("Show this dialog when the Checker starts"), ParamKind::bool(true)));
+    params.push(look::check("show_dialog", tl!("Show this dialog when the Checker starts"), true));
     ParamDialog::new("a11y.options", tl!("Accessibility Checker Options"), params).values(Bind::bound(fields)).ok_label(tl!("Start Checking").into())
 }
 

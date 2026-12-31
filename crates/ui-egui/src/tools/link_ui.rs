@@ -12,7 +12,7 @@ use craft::ui::choice::{Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
-use craft::ui::form::{Field, FieldGroup, Help};
+use craft::ui::form::{Field, Help};
 use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::Select;
@@ -28,6 +28,7 @@ use crate::canvas::PageSession;
 use crate::canvas::page_overlays::LinkEvent;
 use crate::colour_picker::PickerHost;
 use crate::comments::{RecentColours, palette, to_rgb};
+use crate::dialogs::look::{group, rows};
 
 /// How far around a link (screen points) the Link tool finds it, so a thin one can be picked.
 pub(crate) const LINK_TOOL_MARGIN: f32 = 2.0;
@@ -348,8 +349,7 @@ fn pick<T: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static>(
 
 /// The Link Appearance group.
 fn appearance(ui: &mut egui::Ui, d: &mut LinkDraft, request: &mut Option<ColorRequest>, recent: &RecentColours) {
-    FieldGroup::new(tl!("Link Appearance").to_string()).show(ui, |ui, _| {
-        Text::new(tl!("Link Appearance").to_uppercase()).shade(Shade::Muted).show(ui);
+    group(ui, tl!("Link Appearance"), |ui| {
         let visible = [(true, tl!("Visible Rectangle").to_string()), (false, tl!("Invisible Rectangle").to_string())];
         if let Some(v) = pick(ui, tl!("Link Type").to_string(), d.style.visible, visible.to_vec()) {
             d.style.visible = v;
@@ -397,8 +397,7 @@ fn appearance(ui: &mut egui::Ui, d: &mut LinkDraft, request: &mut Option<ColorRe
 
 /// The Link Action group.
 fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize) {
-    FieldGroup::new(tl!("Link Action").to_string()).show(ui, |ui, _| {
-        Text::new(tl!("Link Action").to_uppercase()).shade(Shade::Muted).show(ui);
+    group(ui, tl!("Link Action"), |ui| {
         if d.preserve_action {
             Field::new(tl!("Action").to_string())
                 .help(Help::Text(tl!("The existing action will be preserved.").to_string().into()))
@@ -466,8 +465,10 @@ impl StackDialog for LinkPropsDialog {
             .opened(Bind::bound(open))
             .ok_reason(tl!("Type the web address.").to_string());
         let shown = form.show(ui, |ui, _, d| {
-            appearance(ui, d, colour_request, recent);
-            action(ui, d, *pages);
+            rows(ui, title, |ui| {
+                appearance(ui, d, colour_request, recent);
+                action(ui, d, *pages);
+            });
             draft_ok(d)
         });
         match (shown.accepted, shown.closed) {

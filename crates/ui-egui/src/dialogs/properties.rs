@@ -9,7 +9,7 @@ use craft::ui::display::Text;
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow};
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};
+use craft::ui::patterns::form_dialogs::{DialogFields, FormLook, HostedParamDialog, Param, ParamKind, PropertiesDialog, PropertiesTab, PropertyRow};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::focus::Initial;
 use craft::ui::text::TextField;
@@ -19,6 +19,7 @@ use serde_json::Value;
 use std::sync::PoisonError;
 
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 use crate::properties_session::{
     Context, LAYOUTS, MAGNIFICATIONS, NAVIGATIONS, PERCENTS, Values, custom_json, custom_pairs, description_key, percent_id,
 };
@@ -93,7 +94,7 @@ fn text_row(key: &str, label: &str, lines: Option<usize>) -> PropertyRow {
 }
 
 fn bool_row(key: &str, label: &str) -> PropertyRow {
-    PropertyRow::field(Param::new(key, tl!(label).to_string(), ParamKind::bool(false)))
+    PropertyRow::field(look::check(key, tl!(label).to_string(), false))
 }
 
 fn choice_row(key: &str, label: &str, options: Vec<(String, Label)>) -> PropertyRow {
@@ -264,10 +265,14 @@ impl PdfCraftApp {
             PropertiesDialog::new(PROPERTIES_KEY, tl!("Document Properties").to_string(), tabs, Bind::bound(fields))
                 .into_param_dialog()
                 .row_gap(Gap::Item)
-                .shaped(|dialog| dialog.roomy(true).least_width(LeastWidth::WideDialog).initial_focus(Initial::Keep))
+                .shaped(|dialog| dialog.least_width(LeastWidth::WideDialog).initial_focus(Initial::Keep))
         })
         .tab(tab.index())
         .held_ok();
+        // Several titled groups on one tab: rules between them tell them apart.
+        self.dialogs.key_env(PROPERTIES_KEY, |values| {
+            values.set(FormLook::Standard);
+        });
         // PLAN: assumed `dialogs::host::open(app: &mut PdfCraftApp, dialog: impl StackDialog) -> DialogId` (pdf-hub-w2)
         crate::dialogs::host::open(self, dialog);
     }

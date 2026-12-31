@@ -17,6 +17,7 @@ use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, Ocr
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 use crate::notices::{self, ProgressKey, ProgressNotice};
 
 /// Which pages to read.
@@ -391,7 +392,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         output_row = output_row.option_description(mode.name(), *about);
     }
     let flag = |key: &str, label: &str, about: Option<&str>| {
-        let row = Param::new(key, label.to_string(), ParamKind::bool(false));
+        let row = look::check(key, label.to_string(), false);
         match about {
             Some(text) => row.tooltip(text.to_string()),
             None => row,

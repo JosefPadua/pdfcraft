@@ -13,6 +13,7 @@ use pdfcraft_engine::print::PAPERS;
 use pdfcraft_engine::{Edit, ScaleMode, ScaleOrientation, ScaleRequest};
 
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 use crate::pageboxes::{unit_id, unit_kind};
 use crate::units::Unit;
 
@@ -66,7 +67,7 @@ fn params(count: usize, current: usize) -> Vec<Param> {
         rows.push(Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), None));
     }
     rows.push(Param::new("mode", tl!("Scaling"), ParamKind::choice(modes, Some("fit".to_string()))));
-    rows.push(Param::new("match", tl!("Match each page's orientation"), ParamKind::bool(true)));
+    rows.push(look::check("match", tl!("Match each page's orientation"), true));
     rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::SelectedFromTo));
     rows
 }
@@ -120,7 +121,7 @@ impl PdfCraftApp {
                 .below(move |ui, _| {
                     match &shown {
                         Some(line) => Text::new(line.clone()).tone(Tone::Bad).show(ui),
-                        None => Text::new(tl!("Comments, links and measurements move with the content; geospatial measurements do not. What Fill hides stays in the file.")).show(ui),
+                        None => look::note(ui, tl!("Comments, links and measurements move with the content; geospatial measurements do not. What Fill hides stays in the file.")),
                     };
                 });
             if let Some(reason) = reason {

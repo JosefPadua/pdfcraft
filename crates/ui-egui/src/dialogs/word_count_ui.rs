@@ -117,7 +117,7 @@ impl StackDialog for WordCountDialog {
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<()>> {
         let WordCountDialog { options, shown, done, key, .. } = self;
         let close = FooterButton::new(tl!("Close").to_string(), DialogRole::Cancel);
-        let form = FormDialog::new(tl!("Word count").to_string(), Bind::bound(options)).shaped(|d| d.roomy(true).buttons([close]));
+        let form = FormDialog::new(tl!("Word count").to_string(), Bind::bound(options)).shaped(|d| d.buttons([close]));
         let out = form.show(ui, |ui, _, o| {
             if key.is_none()
                 && let Some(Err(error)) = shown

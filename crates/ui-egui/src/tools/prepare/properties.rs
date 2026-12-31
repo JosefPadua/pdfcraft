@@ -11,7 +11,6 @@ use craft::ui::contract::{
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, FieldGroup};
-use craft::ui::layout_components::Stack;
 use craft::ui::list::{List, ListRow, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::pickers::Select;
@@ -24,6 +23,7 @@ use super::draft::{FieldDraft, FieldTab};
 use super::tabs::{actions_tab, calculate_tab, format_tab, validate_tab};
 use super::{BorderStyle, FieldFont, FormFieldKind};
 use crate::comments::colours::{RecentColours, field_choice, palette};
+use crate::dialogs::look::heading;
 
 /// The Delete part of an item row of a choice field.
 const DELETE: TrailingPart = TrailingPart::new(0);
@@ -161,7 +161,7 @@ pub(super) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, shared: Shared<'_>) ->
     if locked {
         Notice::new(Tone::Info, tl!("This field is locked. Unlock it to change its properties.")).layout(NoticeLayout::Inline).show(ui);
     }
-    Stack::new().enabled(!locked).show(ui, |ui, _| match d.tab {
+    FieldGroup::new(tl!("Field properties")).enabled(!locked).show(ui, |ui, _| match d.tab {
         FieldTab::General => general_tab(ui, d),
         FieldTab::Appearance => appearance_tab(ui, d, recent, pending_colour),
         FieldTab::Position => position_tab(ui, d),
@@ -181,11 +181,11 @@ pub(super) fn body(ui: &mut egui::Ui, d: &mut FieldDraft, shared: Shared<'_>) ->
 }
 
 fn general_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
-    FieldGroup::new(tl!("General")).show(ui, |ui, _| {
+    FieldGroup::new(tl!("General")).joined(true).show(ui, |ui, _| {
         text_row(ui, "name", tl!("Name:"), &mut d.name);
         text_row(ui, "tooltip", tl!("Tooltip:"), &mut d.tooltip);
     });
-    Text::new(tl!("Common Properties")).show(ui);
+    heading(ui, tl!("Common Properties"));
     check(ui, tl!("Read Only"), &mut d.read_only, true);
     check(ui, tl!("Required"), &mut d.required, true);
 }
@@ -213,7 +213,7 @@ fn appearance_tab(ui: &mut egui::Ui, d: &mut FieldDraft, recent: &RecentColours,
         }
         park(pending, pick.request);
     });
-    Text::new(tl!("Borders and Colors")).show(ui);
+    heading(ui, tl!("Borders and Colors"));
     FieldGroup::new(tl!("Border Color:")).id_salt("border-colour").show(ui, |ui, _| {
         let pick = field_choice(ui, l.border, false, "field.props.border", recent);
         if let Some(c) = pick.choice {
@@ -306,7 +306,7 @@ fn choice_options(ui: &mut egui::Ui, d: &mut FieldDraft) {
         d.options.push(typed);
         d.new_option.clear();
     }
-    Text::new(tl!("Item List")).show(ui);
+    heading(ui, tl!("Item List"));
     let rows: Vec<usize> = (0..d.options.len()).collect();
     let source = keyed(&rows, |row: &usize| *row);
     let options = &d.options;

@@ -8,10 +8,11 @@ use craft::pages::PageRange;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
-use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
+use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog};
 use craft::ui::runtime::env::Label;
 
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 use crate::pageboxes::unit_kind;
 use crate::units::Unit;
 
@@ -63,10 +64,10 @@ fn params(count: usize, current: usize, unit: Unit) -> Vec<Param> {
     vec![
         width("narrower", tl!("Narrower than")),
         width("width", tl!("New width")),
-        Param::read_only_text("narrower_note", "", tl!("Zero-width lines always count as narrower.")).full_width(),
-        Param::new("type3", tl!("Type 3 font glyphs"), ParamKind::bool(false)),
-        Param::new("patterns", tl!("Pattern strokes"), ParamKind::bool(false)),
-        Param::read_only_text("also_note", "", tl!("Lines drawn inside Type 3 glyphs and tiling patterns; off by default.")).full_width(),
+        look::note_row("narrower_note", tl!("Zero-width lines always count as narrower.")),
+        look::check("type3", tl!("Type 3 font glyphs"), false),
+        look::check("patterns", tl!("Pattern strokes"), false),
+        look::note_row("also_note", tl!("Lines drawn inside Type 3 glyphs and tiling patterns; off by default.")),
         PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo),
     ]
 }
@@ -84,7 +85,6 @@ impl PdfCraftApp {
             let pages = PageRangeOptions::value(fields, "range").unwrap_or_default().pages(count, current, &[]);
             let ready = !pages.is_empty() && fields.number("width").is_some_and(|w| w > 0.0);
             ParamDialog::new(KEY, tl!("Fix hairlines"), params(count, current, unit))
-                .shaped(|dialog| dialog.roomy(true))
                 .values(Bind::bound(fields))
                 .ok_label(Label::from(tl!("Fix")))
                 .ok_enabled(ready)

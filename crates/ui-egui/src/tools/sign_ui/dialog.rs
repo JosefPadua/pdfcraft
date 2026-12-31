@@ -106,18 +106,18 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let extras = extra_buttons(draft, ids);
         let ok_enabled = step != SignStep::Choose || draft.selected.is_some();
         let english_note = tl!("The labels are in English: the signature's font can't draw them in this language.");
-        FormDialog::new(title, Bind::bound(draft))
+        FormDialog::new(title.clone(), Bind::bound(draft))
             .opened(Bind::bound(&mut open))
             .ok_label(ok_label)
             .ok_enabled(ok_enabled)
             .accept_stays_open(true)
             .extra_buttons(extras)
             .show(ui, |ui, _, d| {
-                match d.step {
+                crate::dialogs::look::rows(ui, title.clone(), |ui| match d.step {
                     SignStep::Choose => choose(ui, d, ids, &mut asked),
                     SignStep::Configure => configure(ui, d, &mut asked),
                     SignStep::SignAs => sign_as(ui, d, ids, signature.as_ref(), &date, english_note, &mut asked),
-                }
+                });
                 true
             })
     };
@@ -334,7 +334,7 @@ fn configure(ui: &mut egui::Ui, d: &mut SignDraft, asked: &mut Asked) {
                 TextField::new(label, Bind::bound(&mut *value)).masked().show(ui);
             });
         }
-        caption(tl!("Valid for 5 years, for digital signatures. Self-signed IDs are usually not trusted by others.")).show(ui);
+        crate::dialogs::look::note(ui, tl!("Valid for 5 years, for digital signatures. Self-signed IDs are usually not trusted by others."));
     } else {
         Field::new(tl!("File (.p12, .pfx)")).show(ui, |ui, _| {
             TextField::new(tl!("File (.p12, .pfx)"), Bind::bound(&mut n.file)).show(ui);

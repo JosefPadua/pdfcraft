@@ -16,6 +16,7 @@ use craft::ui::text::TextField;
 use super::draft::{ACTION_KINDS, ActionDraft, FieldDraft};
 use super::properties::{check, code_row, count_row, note, select_row, text_row};
 use super::{CalcOp, Calculate, DATE_PRESETS, Format, TIME_PRESETS, Validate, format_value};
+use crate::dialogs::look::heading;
 
 /// The categories of the Format tab.
 #[derive(Clone, Copy, PartialEq)]
@@ -198,7 +199,7 @@ pub(super) fn validate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
 pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
     use pdfcraft_engine::FieldTrigger as T;
     let editing = d.editing.is_some();
-    Text::new(if editing { tl!("Edit Action") } else { tl!("Add an Action") }).show(ui);
+    heading(ui, if editing { tl!("Edit Action") } else { tl!("Add an Action") });
     // Editing changes the script of one trigger's action: its trigger and kind stay.
     Stack::new().enabled(!editing).show(ui, |ui, _| {
         let triggers: Vec<Entry<T>> = T::ALL.iter().map(|tr| Entry::new(*tr, tl!(tr.label()))).collect();
@@ -241,7 +242,7 @@ pub(super) fn actions_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
         d.new_action = ActionDraft::default();
         d.editing = None;
     }
-    Text::new(tl!("Actions")).show(ui);
+    heading(ui, tl!("Actions"));
     if d.actions.is_empty() {
         note(ui, tl!("No actions"));
         return;

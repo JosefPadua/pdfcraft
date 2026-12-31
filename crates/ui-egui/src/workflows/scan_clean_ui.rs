@@ -15,6 +15,7 @@ use pdfcraft_engine::{DocId, EditError};
 
 use super::job_count::JobCount;
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 use crate::notices::ProgressNotice;
 use crate::notices::{self, ProgressKey};
 
@@ -54,15 +55,14 @@ fn build_dialog(fields: &mut DialogFields, base: ScanCleanSettings, count: usize
             tl!("Cleans up the scanned pictures in place: recognized text, comments and links on the pages stay as they are."),
         )
         .full_width(),
-        Param::section(tl!("Pages")),
         PageRangeOptions::param("pages", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo),
         Param::section(tl!("Filters")),
         Param::new("level", tl!("Background removal"), ParamKind::range(0.0, max, f64::from(base.level), SliderScale::Linear))
             .decimals(0)
             .tooltip(tl!("Evens out the paper so a grey or yellowed background turns white, and darkens faint strokes. 0 is off.")),
-        Param::new("edge_shadows", tl!("Edge shadow removal"), ParamKind::bool(base.edge_shadows))
+        look::check("edge_shadows", tl!("Edge shadow removal"), base.edge_shadows)
             .tooltip(tl!("Lightens shadows along the edges of the scan, such as a book's gutter or a copier's dark border")),
-        Param::new("despeckle", tl!("Despeckle"), ParamKind::bool(base.despeckle))
+        look::check("despeckle", tl!("Despeckle"), base.despeckle)
             .tooltip(tl!("Removes isolated dark specks such as dust and scanner noise. The only filter black and white scans take.")),
     ];
     let ready = settings_from(fields, base).changes_something();

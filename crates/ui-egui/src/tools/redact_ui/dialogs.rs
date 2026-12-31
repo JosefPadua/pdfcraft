@@ -21,6 +21,7 @@ use pdfcraft_engine::{Edit, OverlayFont, REDACT_PATTERNS, REDACTION_CODE_SETS, R
 
 use super::{HiddenDraft, RedactPrefs, SearchDraft, SearchMode};
 use crate::comments::colours::{self, RecentColours};
+use crate::dialogs::look::{group, rows};
 use crate::{FilePurpose, PdfCraftApp};
 
 const FILL_KEY: &str = "redact.fill";
@@ -51,7 +52,7 @@ fn colour_row(
 }
 
 fn props_rows(ui: &mut Ui, d: &mut RedactPrefs, recent: &RecentColours, request: &mut Option<ColorRequest>) {
-    FieldGroup::new(tl!("Redacted area")).show(ui, |ui, _| {
+    group(ui, tl!("Redacted area"), |ui| {
         let choice = colours::fill_choice(ui, d.fill, FILL_KEY, recent);
         if let Some(fill) = choice.choice {
             d.fill = fill;
@@ -120,7 +121,7 @@ fn props_rows(ui: &mut Ui, d: &mut RedactPrefs, recent: &RecentColours, request:
             });
         });
     });
-    FieldGroup::new(tl!("Redaction mark appearance")).show(ui, |ui, _| {
+    group(ui, tl!("Redaction mark appearance"), |ui| {
         if let Some(c) = colour_row(ui, tl!("Outline colour:"), d.outline, OUTLINE_KEY, true, recent, request) {
             d.outline = c;
         }
@@ -149,7 +150,7 @@ pub(crate) fn show_props(app: &mut PdfCraftApp, ui: &mut Ui) {
     let recent = app.recent_colours.clone();
     let mut request = None;
     let shown = FormDialog::new(tl!("Redaction Tool Properties"), Bind::bound(&mut draft)).opened(Bind::bound(&mut open)).show(ui, |ui, _, d| {
-        props_rows(ui, d, &recent, &mut request);
+        rows(ui, tl!("Redaction Tool Properties"), |ui| props_rows(ui, d, &recent, &mut request));
         true
     });
     if let Some(request) = request {
@@ -187,8 +188,8 @@ pub(crate) fn open_pages(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let range = PageRange { scope: PageScope::Current, ..PageRange::default() };
     let fields = DialogFields::from_pairs([("pages", PageRangeOptions::field_value(&range))]);
     let dialog = HostedParamDialog::new(ctx, "redact.pages", fields, move |fields| {
-        let rows = vec![PageRangeOptions::param("pages", "", count, current, PageRangeChoices::CurrentFromTo)];
-        ParamDialog::new("redact.pages", tl!("Mark Page Range"), rows).values(Bind::bound(fields))
+        let params = vec![PageRangeOptions::param("pages", "", count, current, PageRangeChoices::CurrentFromTo)];
+        ParamDialog::new("redact.pages", tl!("Mark Page Range"), params).values(Bind::bound(fields))
     });
     crate::dialogs::host::open(app, dialog);
 }

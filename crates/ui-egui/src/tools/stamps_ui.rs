@@ -22,6 +22,7 @@ use pdfcraft_engine::{Edit, MarkFile, NewAnnotation, Shape, StampGroup, StampKin
 use serde::{Deserialize, Serialize};
 
 use crate::comments::PageMap;
+use crate::dialogs::look;
 
 use crate::{PdfCraftApp, QuickTool};
 
@@ -230,7 +231,7 @@ fn create_params(file: &str, categories: &[String]) -> Vec<Param> {
         }),
         Param::new(NAME, tl!("Name"), ParamKind::text("")),
         // A dynamic stamp (#1741): a line under the picture, filled in when it is placed.
-        Param::new(DYNAMIC, tl!("Add a line filled in when the stamp is placed"), ParamKind::bool(false)),
+        look::check(DYNAMIC, tl!("Add a line filled in when the stamp is placed"), false),
         Param::custom(LINE, tl!("Line"), |ui, fields, _| {
             let mut value = fields.text(LINE).unwrap_or_default().to_owned();
             let shown = TextField::new(tl!("Line"), Bind::bound(&mut value)).limit(pdfcraft_engine::MAX_STAMP_LINE).show(ui);

@@ -15,7 +15,7 @@ use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ListRow;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamTab, SharedRows};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, FormLook, HostedParamDialog, Param, ParamDialog, ParamKind, ParamTab, SharedRows};
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::table::Table;
 use pdfcraft_engine::optimize::{
@@ -445,7 +445,7 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
         ParamTab::new(tl!("Clean Up"), toggle_rows(3)),
     ];
     ParamDialog::new(OPTIMIZE_KEY, tl!("PDF Optimizer"), shared)
-        .shaped(|dialog| dialog.roomy(true).resizable(true).overlay(|overlay| overlay.size(egui::vec2(880.0, 710.0))))
+        .shaped(|dialog| dialog.resizable(true).overlay(|overlay| overlay.size(egui::vec2(880.0, 710.0))))
         .tabs(tabs)
         .shared_rows(SharedRows::Above)
         .extra_buttons(vec![(AUDIT_ACTION.to_string(), FooterButton::new(tl!("Audit space usage…"), DialogRole::Other))])
@@ -454,6 +454,10 @@ fn build_optimizer(fields: &mut DialogFields) -> ParamDialog<'_> {
 
 /// Opens PDF Optimizer over the defaults.
 pub(crate) fn open_optimizer(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    // Three groups of the same rows on one tab: rules between them tell them apart.
+    app.dialogs.key_env(OPTIMIZE_KEY, |values| {
+        values.set(FormLook::Standard);
+    });
     let dialog = HostedParamDialog::new(ctx, OPTIMIZE_KEY, OptimizeDraft::default().to_fields(), build_optimizer);
     crate::dialogs::host::open(app, dialog);
 }

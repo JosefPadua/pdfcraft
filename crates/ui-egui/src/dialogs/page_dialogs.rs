@@ -6,18 +6,19 @@ use std::sync::Arc;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope, Subset};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Bind, CaptionColon, Entry, LabelScheme, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Show as _, ShowContainer as _};
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
-use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::memory::SaveKey;
-use craft::ui::sections::{DialogButtonLook, DialogFooterLook};
-use craft::ui::text::{NumberLook, NumberPrecision};
+use craft::ui::sections::DialogFooterLook;
+use craft::ui::text::NumberPrecision;
 use pdfcraft_engine::{Edit, LabelStyle, PageOrientation, PageParity};
 
+use crate::dialogs::look;
 use crate::i18n::fmt;
 use crate::workflows::files::{ExtractOptions, PickTarget, SplitPlan, pages_to_extract, strip_pdf};
 use crate::{PdfCraftApp, dialogs};
@@ -112,10 +113,6 @@ impl SplitFacts {
                 .under_option("size"),
         ];
         ParamDialog::new(SPLIT, tl!("Split document"), params)
-            // Document rows always show both decimals. Use the step for the minimum
-            // precision while keeping hundredths for limits such as 0.05 MB.
-            .layout(ParamLayout::Stacked)
-            .shaped(|dialog| dialog.roomy(true))
             .ok_label(tl!("Split").into())
             .ok_enabled(files.is_none_or(|f| f > 1))
             .footer_note(note)
@@ -160,11 +157,10 @@ impl ExtractFacts {
             Param::custom("pages-message", "", move |ui, _, _| {
                 let text = Text::new(message.clone());
                 if bad { text.tone(Tone::Bad).show(ui) } else { text.show(ui) }
-            })
-            .full_width(),
+            }),
             Param::new("name", tl!("File name"), ParamKind::text("")),
-            Param::new("delete", tl!("Delete pages after extracting"), ParamKind::bool(false)),
-            Param::new("separate", tl!("Extract pages as separate files"), ParamKind::bool(false)),
+            look::check("delete", tl!("Delete pages after extracting"), false),
+            look::check("separate", tl!("Extract pages as separate files"), false),
         ];
         let dialog = ParamDialog::new(EXTRACT, tl!("Extract pages"), params).ok_label(tl!("Extract").into()).values(Bind::bound(fields));
         dialog.ok_enabled(chosen.is_ok())
@@ -237,12 +233,7 @@ fn rotate_dialog<'b>(fields: &'b mut DialogFields, count: usize, current: usize)
         })
         .opens_with(FieldValue::Text("both".into())),
     ];
-    // Production's captions stand in one column, the Pages and Rotate groups beside theirs.
-    ParamDialog::new(ROTATE, tl!("Rotate Pages"), params)
-        .caption_column(true)
-        .ok_enabled(valid)
-        .remember(SaveKey::new("pdfcraft.page_rotate"))
-        .values(Bind::bound(fields))
+    ParamDialog::new(ROTATE, tl!("Rotate Pages"), params).ok_enabled(valid).remember(SaveKey::new("pdfcraft.page_rotate")).values(Bind::bound(fields))
 }
 
 /// The label styles Number pages offers.
@@ -390,15 +381,9 @@ impl PdfCraftApp {
         if before_selected && !facts.cuts.is_empty() {
             seeds.push(("mode", FieldValue::from("selection")));
         }
-        // Keep Cancel before Split on every platform and the numbers beside their captions.
+        // Cancel stands before Split on every platform, and the size limit shows no more decimals than it has.
         self.dialogs.key_env(SPLIT, |values| {
-            values
-                .set(DialogFooterLook::End)
-                .set(DialogButtonLook::Standard)
-                .set(LabelScheme::Inline)
-                .set(CaptionColon::Bare)
-                .set(NumberLook::Plain)
-                .set(NumberPrecision::Stepped);
+            values.set(DialogFooterLook::End).set(NumberPrecision::Stepped);
         });
         self.open_page_dialog(ctx, SPLIT, seeds, move |fields| facts.dialog(fields));
     }

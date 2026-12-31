@@ -38,16 +38,13 @@ impl PdfCraftApp {
             (order_id(TabOrder::Annotations).to_string(), tl!("Unspecified").into()),
         ];
         let default = draft.before.map(|o| order_id(o).to_string());
-        let params = vec![Param::new(ORDER, tl!("Tab Order"), ParamKind::radio(options, default.clone()))];
+        let params = vec![Param::new(ORDER, tl!("Tab Order"), ParamKind::radio(options, default.clone())).options_after_caption()];
         let mut fields = DialogFields::new();
         // An empty id represents mixed orders; leaving the field absent picks the first radio.
         fields.set(ORDER, default.unwrap_or_default());
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |fields| {
             let chosen = fields.text(ORDER).and_then(order_of).is_some();
-            ParamDialog::new(KEY, tl!("Page Properties"), params.clone())
-                .shaped(|dialog| dialog.roomy(true))
-                .ok_enabled(chosen)
-                .values(Bind::bound(fields))
+            ParamDialog::new(KEY, tl!("Page Properties"), params.clone()).ok_enabled(chosen).values(Bind::bound(fields))
         });
         self.dialogs.open(dialog);
         self.page_props_draft = Some(draft);

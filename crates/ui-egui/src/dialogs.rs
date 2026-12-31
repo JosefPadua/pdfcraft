@@ -12,6 +12,7 @@ pub(super) mod convert_colours_ui;
 pub(crate) mod duplicate_field;
 pub(super) mod hairlines_ui;
 pub(crate) mod host;
+pub(crate) mod look;
 pub(super) mod marks_picture;
 pub(super) mod marks_ui;
 pub(crate) mod page_dialogs;
@@ -52,7 +53,12 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if app.modal_open() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
     }
-    host::run(app, ui);
+    // The print dialog lays out its own rows, some with several fields, which a column of captions would squeeze.
+    if app.dialogs.is_open::<craft::print::ui::HostedPrint>() {
+        host::run(app, ui);
+    } else {
+        craft::ui::runtime::env::with_values(ui, look::set, |ui| host::run(app, ui));
+    }
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 
 use craft::theme::variant::Tone;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, FieldLayout, Props as _, Show as _, ShowContainer as _};
 use craft::ui::controls::disclosure::Disclosure;
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
 use craft::ui::display::{Shade, Text};
@@ -22,6 +22,7 @@ use egui::Ui;
 use pdfcraft_engine::{Algorithm, Changes, Edit, Printing, Protection};
 
 use crate::PdfCraftApp;
+use crate::dialogs::look;
 
 /// The dialog's state while it is open.
 #[derive(Clone, Debug, PartialEq)]
@@ -145,7 +146,7 @@ fn text(s: &str) -> String {
 fn body(ui: &mut Ui, d: &mut ProtectDraft) -> bool {
     let error = d.problem().filter(|_| !d.password.is_empty() || !d.confirm.is_empty()).map(|p| Label::from(text(p)));
     let requires = text("Requires user to enter a password for:");
-    Field::new(requires.clone()).show(ui, |ui, _| {
+    Field::new(requires.clone()).layout(FieldLayout::Above).show(ui, |ui, _| {
         RadioGroup::new(requires.clone(), Bind::bound(&mut d.viewing)).show(ui, |ui, _| {
             Radio::new(true).label(text("Viewing")).show(ui);
             Radio::new(false).label(text("Editing")).show(ui);
@@ -158,7 +159,7 @@ fn body(ui: &mut Ui, d: &mut ProtectDraft) -> bool {
         Text::new(advanced.clone()).show(ui);
     });
     if d.advanced {
-        advanced_rows(ui, d);
+        look::rows(ui, advanced, |ui| advanced_rows(ui, d));
     }
     let note = if d.both {
         text("The document needs its open password to open, and its permissions password to change the restrictions. Both are applied when you save.")
