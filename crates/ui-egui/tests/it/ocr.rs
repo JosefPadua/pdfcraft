@@ -495,6 +495,28 @@ fn ocr_verify_screen_controls_keyboard_and_accept() {
     assert!(toast.contains("one undoable step"), "{toast}");
 }
 
+/// With the panels open on both sides of the document, every control of the OCR Verify screen has a place of its own on
+/// the screen: none runs under the text column or out of the side, where it can't be seen or clicked.
+#[test]
+fn ocr_verify_controls_are_not_covered_by_the_text_column() {
+    let mut h = Harness::builder().with_size(egui::vec2(1000.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "scan.pdf", None, scan()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("ocr.correct"));
+    h.run_steps(4);
+    let text = h.get_by_role_and_label(egui::accesskit::Role::Group, "Recognized text").rect();
+    for control in ["Binarize", "From", "Reject", "Page verified", "Next uncertain", "Previous uncertain", "Exit"] {
+        let at = h.get_by_label(control).rect();
+        assert!(at.is_positive(), "{control} got no room: {at:?}");
+        assert!(!at.intersects(text) && at.right() <= text.right(), "{control} at {at:?} runs under or past the text column at {text:?}");
+    }
+}
+
 /// F8 with nothing to review is a no-op: the walk never invents a selection. The recognition is
 /// loaded directly (no models needed).
 #[test]

@@ -22,7 +22,7 @@ use craft::ui::form::{Field, FieldGroup};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::form_dialogs::FormDialog;
-use craft::ui::primitives::{Draw, HAlign, PaintShape, StrokeWidth, TextRun};
+use craft::ui::primitives::{Draw, HAlign, PaintShape, StrokeWidth, TextRun, Wrap};
 use craft::ui::runtime::env::Label;
 use craft::ui::runtime::overlay::CloseReason;
 use craft::ui::style::{ComponentStyle, StyleColor, StyleCx};
@@ -557,7 +557,7 @@ fn paint_table(draw: &Draw<'_>, xf: &PageXform, visible: Rect, preview: &Preview
                 draw.stroke(&PaintShape::Rect(r, CornerRadius::ZERO), StrokeWidth::Medium, style.cell);
                 if r.height() >= NAME_ROOM.y && r.width() >= NAME_ROOM.x {
                     draw.clipped(r, |inside| {
-                        inside.text(r, &TextRun::new(cell.name.as_str()).color(style.cell).align(HAlign::Center));
+                        inside.text(r, &TextRun::new(cell.name.as_str()).color(style.cell).align(HAlign::Center).elide());
                     });
                 }
             }
@@ -566,7 +566,7 @@ fn paint_table(draw: &Draw<'_>, xf: &PageXform, visible: Rect, preview: &Preview
             draw.stroke(&PaintShape::Rect(outline, CornerRadius::ZERO), StrokeWidth::Medium, style.bad);
             let reason = e.said(&i18n::words);
             draw.clipped(outline, |inside| {
-                inside.text(outline, &TextRun::new(reason.as_str()).color(style.bad).align(HAlign::Center));
+                inside.text(outline, &TextRun::new(reason.as_str()).color(style.bad).align(HAlign::Center).wrap(Wrap::Wrap));
             });
         }
     }

@@ -132,13 +132,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 /// The footer buttons that follow OK and Cancel at this step.
 fn extra_buttons(d: &SignDraft, ids: &[DigitalIdEntry]) -> Vec<FooterButton> {
     match d.step {
-        SignStep::Choose => {
-            let can_remove = removable(d, ids).is_some() && d.confirm_remove.is_none();
-            vec![
-                FooterButton::new(tl!("Configure New Digital ID"), DialogRole::Other),
-                FooterButton::new(tl!("Remove"), DialogRole::Other).enabled(can_remove),
-            ]
-        }
+        SignStep::Choose => Vec::new(),
         SignStep::Configure if ids.is_empty() => Vec::new(),
         SignStep::Configure | SignStep::SignAs => vec![FooterButton::new(tl!("Back"), DialogRole::Other)],
     }
@@ -176,13 +170,6 @@ fn run(ctx: &egui::Context, app: &mut PdfCraftApp, step: SignStep, picked: Optio
         (SignStep::Choose, Some(OK)) => {
             d.step = SignStep::SignAs;
             d.error = None;
-        }
-        (SignStep::Choose, Some(n)) if n == FIRST_EXTRA => {
-            d.step = SignStep::Configure;
-            d.error = None;
-        }
-        (SignStep::Choose, Some(n)) if n == FIRST_EXTRA + 1 => {
-            d.confirm_remove = removable(d, &app.digital_ids);
         }
         (SignStep::Configure, Some(OK)) => {
             let result = if d.new_id.create { app.create_digital_id() } else { app.import_digital_id() };
@@ -301,6 +288,17 @@ fn choose(ui: &mut egui::Ui, d: &mut SignDraft, ids: &[DigitalIdEntry], asked: &
             None => {}
         }
     }
+    // What changes the list stands under it; the footer keeps the answers.
+    Row::new().wrap(true).show(ui, |ui, _| {
+        if Button::new(tl!("Configure New Digital ID")).show(ui).clicked() {
+            d.step = SignStep::Configure;
+            d.error = None;
+        }
+        let entry = removable(d, ids);
+        if Button::new(tl!("Remove")).enabled(entry.is_some() && d.confirm_remove.is_none()).show(ui).clicked() {
+            d.confirm_remove = entry;
+        }
+    });
 }
 
 /// A labelled text field row.

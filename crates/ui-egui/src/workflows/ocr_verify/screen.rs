@@ -9,7 +9,7 @@ use craft::theme::{TypeRole, Variant};
 use craft::ui::bars::{Bar, BarKind, StatusMessage};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
-use craft::ui::contract::{Bind, CommandSet, Commands as _, Entry, LeastWidth, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CommandSet, Commands as _, Entry, Gap, LeastWidth, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Shade, Text};
 use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::pickers::Select;
@@ -68,8 +68,19 @@ pub(super) enum OcrVerifyCommands {
     Undo,
 }
 
-/// The page list and text column use their usual widths; the page takes the remaining room.
-const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Fixed(190.0), ColumnWidth::fill(1.0), ColumnWidth::Fixed(340.0)];
+/// The page list beside everything else.
+const COLUMNS: &[ColumnWidth] = &[ColumnWidth::Fixed(190.0), ColumnWidth::fill(1.0)];
+
+/// The page and its text, under the options.
+const READING: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::Fixed(340.0)];
+
+/// [`COLUMNS`] and [`READING`] where the panels beside the document leave less than [`FULL_ROOM`]: at their usual widths
+/// the two lists would leave the page next to nothing.
+const NARROW_COLUMNS: &[ColumnWidth] = &[ColumnWidth::Fixed(130.0), ColumnWidth::fill(1.0)];
+const NARROW_READING: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::Fixed(220.0)];
+
+/// The least room, in points, for the lists' usual widths.
+const FULL_ROOM: f32 = 1000.0;
 
 /// The OCR Verify screen (Scan & OCR ▸ Correct recognized text), in the document area.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
@@ -90,18 +101,26 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut Ui) {
                 OcrVerifyCommands::Undo => n.undo = true,
             }
         }
-        Grid::new(COLUMNS).fill().show(ui, |ui, _| {
+        let (columns, reading) = if ui.available_width() < FULL_ROOM { (NARROW_COLUMNS, NARROW_READING) } else { (COLUMNS, READING) };
+        Grid::new(columns).fill().show(ui, |ui, _| {
             Panel::new(tl!("Pages")).id(pages_id).least_width(LeastWidth::DockColumn).selected(focus_within(&ctx, pages_id)).show(ui, |ui, _| {
                 panes::pages(app, ui, &mut n);
             });
-            centre(app, ui, &mut n);
+            // The options stand over the page and its text: in the page's column alone they would leave the page no room.
             Stack::new().fill().show(ui, |ui, _| {
-                Panel::new(tl!("Recognized text"))
-                    .id(text_id)
-                    .least_width(LeastWidth::DockColumn)
-                    .selected(focus_within(&ctx, text_id))
-                    .show(ui, |ui, _| panes::text(app, ui, &mut n));
-                panes::inspector(app, ui, &mut n);
+                options_bar(app, ui, &mut n);
+                info_strip(app, ui);
+                Grid::new(reading).fill().show(ui, |ui, _| {
+                    centre(app, ui, &mut n);
+                    Stack::new().fill().show(ui, |ui, _| {
+                        Panel::new(tl!("Recognized text"))
+                            .id(text_id)
+                            .least_width(LeastWidth::DockColumn)
+                            .selected(focus_within(&ctx, text_id))
+                            .show(ui, |ui, _| panes::text(app, ui, &mut n));
+                        panes::inspector(app, ui, &mut n);
+                    });
+                });
             });
         });
     });
@@ -127,8 +146,7 @@ fn keep_models_probing(ui: &Ui) {
     ocr_ui::keep_asking_while_probing(ui.ctx());
 }
 
-/// The centre column: the options bar, the info strip, the source page with its legend, and the
-/// status line.
+/// The page's column: the source page with its legend, and the status line.
 fn centre(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let message = app.ocr_verify.message.clone();
     let tone = if app.ocr_verify.phase == Phase::RecoverableError { Tone::Accent } else { Tone::Neutral };
@@ -141,8 +159,6 @@ fn centre(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
             });
         })
         .show(ui, |ui, _| {
-            options_bar(app, ui, n);
-            info_strip(app, ui);
             source::show(app, ui, n);
         });
 }
@@ -219,7 +235,8 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let engine_before = d.engine;
 
     // Production's bar is one wide row pair; in a narrower centre column (the side panels stay) the same controls
-    // are grouped into rows that each fit, so nothing runs out of the screen.
+    // are grouped into rows. The lists share their line, getting narrower; what can't, goes on to another line, so
+    // nothing runs out of the screen.
     let wide = ui.available_width() >= 1000.0;
     let mut language = |ui: &mut Ui| {
         Select::new(tl!("Language"), Bind::bound(&mut d.language), &languages).show(ui);
@@ -241,7 +258,7 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     };
     let mut scope = |ui: &mut Ui| {
         RadioGroup::new(tl!("Pages to read"), Bind::bound(&mut d.pages)).show(ui, |ui, _| {
-            Row::new().show(ui, |ui, _| {
+            Row::new().wrap(true).show(ui, |ui, _| {
                 Radio::new(OcrPages::All).label(tl!("All pages")).show(ui);
                 Radio::new(OcrPages::Current).label(tl!("Current page")).show(ui);
                 Radio::new(OcrPages::Range).label(tl!("From")).show(ui);
@@ -321,10 +338,10 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
         } else {
             Row::new().show(ui, |ui, _| language(ui));
             Row::new().show(ui, |ui, _| reading(ui));
-            Row::new().show(ui, |ui, _| prep(ui));
-            Row::new().show(ui, |ui, _| scope(ui));
-            Row::new().show(ui, |ui, _| actions(ui, n));
-            Row::new().show(ui, |ui, _| review_bar(ui, n));
+            Row::new().wrap(true).show(ui, |ui, _| prep(ui));
+            Row::new().wrap(true).show(ui, |ui, _| scope(ui));
+            Row::new().wrap(true).show(ui, |ui, _| actions(ui, n));
+            Row::new().wrap(true).show(ui, |ui, _| review_bar(ui, n));
         }
     });
 
@@ -360,13 +377,13 @@ fn info_strip(app: &PdfCraftApp, ui: &mut Ui) {
             if read == 0 { "—".into() } else { format!("{} · {}", engine_label(app.ocr_draft.engine), strategy_label(app.ocr_draft.strategy)) },
         ),
     ];
-    Row::new().show(ui, |ui, _| {
-        for (at, (caption, value)) in cells.iter().enumerate() {
-            if at > 0 {
-                Divider::vertical().show(ui);
-            }
-            Text::new(*caption).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
-            Text::new(value.clone()).role(TypeRole::Caption).show(ui);
+    // A caption and its value stay together; the pairs that don't fit go on to the next line.
+    Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
+        for (caption, value) in &cells {
+            Row::new().show(ui, |ui, _| {
+                Text::new(*caption).role(TypeRole::Caption).shade(Shade::Faint).show(ui);
+                Text::new(value.clone()).role(TypeRole::Caption).show(ui);
+            });
         }
     });
 }
