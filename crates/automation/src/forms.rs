@@ -431,8 +431,16 @@ impl Automation {
             edits.push(Edit::SetFieldValue { name: name.clone(), value: value_for(f, v)? });
         }
         let edit = if edits.len() == 1 { edits.remove(0) } else { Edit::Batch { label: "Fill in form".into(), edits } };
-        let mut out = self.apply(a, edit)?;
+        let id = doc.id;
+        let ((), said) = self.session.with_own_js_output(id, |s| s.apply(id, edit).map(drop)).map_err(failed)?;
+        // What the form's scripts showed, such as why a value is not valid: the value is kept, so this is the only sign.
+        let alerts: Vec<Value> = said.alerts.iter().map(crate::a11y::form_tools::alert_json).collect();
+        self.session.keep_js_output(id, said);
+        let mut out = self.applied(a)?;
         out["filled"] = json!(values.len());
+        if !alerts.is_empty() {
+            out["alerts"] = Value::Array(alerts);
+        }
         // A value the box cuts off at a fixed font size is saved whole but shows only in part:
         // said, not silent (#4018).
         let doc = self.doc(a)?;

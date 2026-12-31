@@ -211,6 +211,20 @@ pub(crate) fn script(doc: &Document, action: &Object, budget: &mut DecodeBudget)
     }
 }
 
+/// How the XFA layout says a decimal field's number shows (`/PCXfaNumber`).
+fn number_look(o: &Object) -> Option<pdfcraft_model::number_look::NumberLook> {
+    let [decimal, grouping, minus, least, most] = o.as_array()?.as_slice() else { return None };
+    let symbol = |o: &Object| {
+        let text = o.as_string()?.to_text();
+        let mut chars = text.chars();
+        chars.next().filter(|_| chars.next().is_none())
+    };
+    let places = |o: &Object| o.as_int().and_then(|n| usize::try_from(n).ok()).filter(|n| *n <= 15);
+    let (least, most) = (places(least)?, places(most)?);
+    let pattern = format!("z,zz9.{}{}", "9".repeat(least), "z".repeat(most.checked_sub(least)?));
+    pdfcraft_model::number_look::NumberLook::new(pattern.trim_end_matches('.'), symbol(decimal)?, symbol(grouping)?, symbol(minus)?)
+}
+
 /// A field's format/keystroke, validate and calculate scripts (field dictionary, or its only
 /// widget's when the field has none).
 fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> af::Actions {
@@ -223,6 +237,7 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
     let mut out = af::Actions {
         // A date field the XFA layout generated: what its format doesn't read is kept as typed.
         xfa_date: matches!(d.get(b"PCXfaDate").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))),
+        xfa_number: d.get(b"PCXfaNumber").and_then(|o| number_look(&doc.resolve(o))),
         ..af::Actions::default()
     };
     let Some(aa) = aa else { return out };

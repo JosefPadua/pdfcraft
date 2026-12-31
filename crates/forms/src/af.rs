@@ -127,6 +127,9 @@ pub struct Actions {
     pub edit_date: Option<String>,
     /// XFA time edit picture when it differs from the display picture.
     pub edit_time: Option<String>,
+    /// A decimal field PdfCraft laid out for an XFA form (`/PCXfaNumber`): its number is kept as the data holds it, and
+    /// shown as the form's language writes it.
+    pub xfa_number: Option<pdfcraft_model::number_look::NumberLook>,
 }
 
 /// Field scripts that aren't AF calls, by event.
@@ -143,6 +146,11 @@ pub struct Scripts {
 const XFA_CENTURY_SPLIT: i32 = 30;
 
 impl Actions {
+    /// Whether the field shows something other than its value.
+    pub(crate) fn formats(&self) -> bool {
+        self.format != Format::None || self.xfa_number.is_some()
+    }
+
     /// Whether the field has no format, validation or calculation PdfCraft recognises.
     pub fn is_empty(&self) -> bool {
         self.format == Format::None && self.validate == Validate::None && self.calculate == Calculate::None
@@ -151,6 +159,9 @@ impl Actions {
     /// The Keystroke event on commit ([`keystroke`]); an XFA date field checks the text against its
     /// edit pattern and keeps what that doesn't read, as typed.
     pub fn keystroke(&self, field: &str, value: &str) -> Result<String, String> {
+        if let Some(look) = self.xfa_number.as_ref().filter(|_| self.format == Format::None) {
+            return Ok(look.typed(value));
+        }
         if let Format::Time(fmt) = &self.format
             && self.xfa_date
             && generated_time_format(fmt)
@@ -177,6 +188,10 @@ impl Actions {
 
     /// [`Self::format_value`] with month and weekday names from `names`.
     pub fn format_value_in(&self, value: &str, names: &DateNames) -> String {
+        if let Some(look) = self.xfa_number.as_ref().filter(|_| self.format == Format::None) {
+            // An ordinary space looks the same, and a form's own font may lack the no-break one.
+            return look.show(value).replace(['\u{a0}', '\u{202f}'], " ");
+        }
         match (&self.format, self.edit_pattern()) {
             (Format::Date(fmt), Some(edit)) => {
                 let t = value.trim();

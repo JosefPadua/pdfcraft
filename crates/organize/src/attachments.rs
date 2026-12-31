@@ -140,6 +140,24 @@ pub fn add_attachment(
     mime: Option<&str>,
     date: Option<&str>,
 ) -> Result<String, OrganizeError> {
+    attach(doc, name, None, bytes, description, mime, date)
+}
+
+/// [`add_attachment`] for a file a form's script calls `key`: the form finds it by that, and people see the file's own
+/// name, `file`.
+pub fn add_attachment_called(doc: &mut Document, key: &str, file: &str, bytes: &[u8], mime: Option<&str>) -> Result<String, OrganizeError> {
+    attach(doc, key, Some(file), bytes, None, mime, None)
+}
+
+fn attach(
+    doc: &mut Document,
+    name: &str,
+    file: Option<&str>,
+    bytes: &[u8],
+    description: Option<&str>,
+    mime: Option<&str>,
+    date: Option<&str>,
+) -> Result<String, OrganizeError> {
     let name = file_name(name);
     if name.is_empty() {
         return Err(OrganizeError::Invalid("the attachment needs a file name".into()));
@@ -166,10 +184,11 @@ pub fn add_attachment(
     ef.set(b"Params".to_vec(), Object::Dict(params));
     let stream = doc.add(Object::Stream(Stream::flate(ef, bytes)));
 
+    let shown = file.map(file_name).filter(|f| !f.is_empty()).unwrap_or_else(|| key.clone());
     let mut spec = Dict::new();
     spec.set(b"Type".to_vec(), Object::name("Filespec"));
-    spec.set(b"F".to_vec(), Object::String(PdfString::text(&key)));
-    spec.set(b"UF".to_vec(), Object::String(PdfString::text(&key)));
+    spec.set(b"F".to_vec(), Object::String(PdfString::text(&shown)));
+    spec.set(b"UF".to_vec(), Object::String(PdfString::text(&shown)));
     if let Some(d) = description.map(str::trim).filter(|d| !d.is_empty()) {
         spec.set(b"Desc".to_vec(), Object::String(PdfString::text(d)));
     }

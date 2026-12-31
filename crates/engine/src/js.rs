@@ -266,6 +266,14 @@ impl Session {
             }
         }
     }
+
+    /// Adds `output`, which [`Session::with_own_js_output`] returned, to the output waiting for
+    /// [`Session::take_js_output`].
+    pub fn keep_js_output(&mut self, id: DocId, output: JsOutput) {
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == id) {
+            d.js_output.append(output);
+        }
+    }
 }
 
 fn kind(k: FieldKind) -> pdfcraft_js::FieldType {
@@ -2417,7 +2425,7 @@ impl Session {
     }
 }
 pub use pdfcraft_js::dialog::{DialogControl, DialogElement, DialogSpec};
-pub use pdfcraft_js::interaction::{InteractiveEvent, MenuItem, Prompt};
+pub use pdfcraft_js::interaction::{FileSlot, InteractiveEvent, MAX_PICKED_BYTES, MenuItem, PickedFile, Prompt};
 impl Session {
     /// Supply current viewer state for script getters, clamping invalid zoom to the supported range.
     pub fn set_javascript_view(&mut self, id: DocId, zoom: f64, highlight: bool, page: usize) {

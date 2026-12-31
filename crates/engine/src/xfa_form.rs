@@ -12,6 +12,21 @@ pub(crate) fn xfa_layout(doc: &mut pdfcraft_cos::Document) -> Result<XfaLayout, 
     Ok(report)
 }
 
+/// The document with its form laid out again, when an earlier version's layout is to be replaced
+/// ([`pdfcraft_xfa::layout_is_outdated`]). `None`: it stays as it is, also when laying it out fails.
+pub(crate) fn xfa_outdated_layout(doc: &pdfcraft_cos::Document) -> Option<pdfcraft_cos::Document> {
+    if !pdfcraft_xfa::layout_is_outdated(doc) {
+        return None;
+    }
+    let mut work = doc.clone();
+    let laid_out = guard(|| {
+        let tpl = pdfcraft_xfa::template_of(&work).map_err(|e| e.to_string())?;
+        pdfcraft_xfa::rerender(&mut work, &tpl).map_err(|e| e.to_string())?;
+        xfa_redraw(&mut work)
+    });
+    matches!(laid_out, Ok(Ok(()))).then_some(work)
+}
+
 /// Give the fields of a laid-out XFA form their appearances. A signed signature box keeps the
 /// picture its signer's application drew.
 pub(crate) fn xfa_redraw(doc: &mut pdfcraft_cos::Document) -> Result<(), String> {

@@ -566,7 +566,12 @@ impl PdfCraftApp {
                 let name = safe_file_name(&att.name, "attachment");
                 // Already open: the tab opened from this attachment of this document (its bytes
                 // may have grown since, as a form laid out on open appends its layout).
-                let origin = (doc, att.name.clone());
+                // Told apart by its key: a form may attach two files of the same name.
+                let key = match &att.source {
+                    pdfcraft_render::AttachmentSource::Document { key } => key.clone(),
+                    _ => att.name.clone(),
+                };
+                let origin = (doc, key);
                 let open_in = self.views.iter().position(|v| v.from_attachment.as_ref() == Some(&origin) && self.session.get(v.id).is_some());
                 if let Some(i) = open_in {
                     self.active = Some(i);

@@ -3,6 +3,7 @@
 use crate::PdfCraftApp;
 use crate::workflows::js_ui::document_name;
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
+use craft::host::PickRequest;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
@@ -19,8 +20,8 @@ use craft::ui::text::TextField;
 use pdfcraft_engine::{
     DocId,
     js::{
-        DialogControl, DialogElement, DialogSpec, InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, Outcome, PendingScript,
-        Prompt as ScriptPrompt,
+        DialogControl, DialogElement, DialogSpec, FileSlot, InteractiveEvent, JsOutput, MAX_PICKED_BYTES, MenuItem, Message, MessageButtons, Outcome,
+        PendingScript, PickedFile, Prompt as ScriptPrompt,
     },
 };
 use std::borrow::Cow;
@@ -47,6 +48,8 @@ pub(crate) struct Pending {
     reply: Option<Sender<Option<String>>>,
     dialog: Option<DialogId>,
     asked: Option<Asked>,
+    /// The file picker is open for the script.
+    picking: bool,
     started: Instant,
     zoom: f64,
     page: usize,
@@ -189,7 +192,7 @@ impl ScriptPromptDialog {
                 Body::Menu { nodes, open: OpenSet::new(), selection: Selection::default() }
             }
             ScriptPrompt::Dialog(spec) => Body::Form(spec),
-            ScriptPrompt::Alert(_) => return None,
+            ScriptPrompt::Alert(_) | ScriptPrompt::File(_) => return None,
         };
         Some(ScriptPromptDialog { id: dialog_id(("script.prompt", run.0)), document, body })
     }
@@ -494,7 +497,8 @@ impl PdfCraftApp {
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page });
+                self.script_pending =
+                    Some(Pending { run, reply: None, dialog: None, asked: None, picking: false, started: Instant::now(), zoom, page });
                 true
             }
             Err(e) => {
@@ -540,6 +544,41 @@ impl PdfCraftApp {
         Some((crate::dialogs::host::open_over(self, dialog), Asked::Dialog))
     }
 
+    /// Let the user pick the file a script asked for. The worker waits: it gets the file's name once the file is in
+    /// `slot`, and nothing when none was picked or it couldn't be read.
+    fn pick_script_file(&mut self, slot: FileSlot, reply: Sender<Option<String>>) {
+        let request = PickRequest::open("attachment").title(tl!("Attach a file").to_string());
+        self.pick_file(request, None, move |app, ctx, picked| {
+            if let Some(pending) = app.script_pending.as_mut() {
+                pending.picking = false;
+                pending.started = Instant::now();
+            }
+            let file = picked.first_path().and_then(|path| app.read_script_file(&path));
+            let _ = reply.send(file.map(|file| {
+                let name = file.name.clone();
+                slot.put(file);
+                name
+            }));
+            frame::request_repaint_after(ctx, 0.0);
+        });
+    }
+
+    fn read_script_file(&mut self, path: &std::path::Path) -> Option<PickedFile> {
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        let most = MAX_PICKED_BYTES / 1024 / 1024;
+        let read = std::fs::metadata(path).map_err(|e| e.to_string()).and_then(|m| {
+            // The size first: a huge file isn't read only to be refused.
+            if m.len() > MAX_PICKED_BYTES as u64 { Err(format!("> {most} MB")) } else { std::fs::read(path).map_err(|e| e.to_string()) }
+        });
+        match read {
+            Ok(bytes) => Some(PickedFile { mime: pdfcraft_engine::mime_for_name(&name).map(str::to_string), name, bytes: bytes.into() }),
+            Err(e) => {
+                self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]);
+                None
+            }
+        }
+    }
+
     /// Receive worker prompts/results and invalidate stale or timed-out interactions before applying their edits.
     pub(crate) fn poll_script_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut pending) = self.script_pending.take() else { return };
@@ -568,9 +607,8 @@ impl PdfCraftApp {
         // calculations' budgets, laying the form out again), which can add up past 10 s: this
         // is only a backstop.
         let limit = Duration::from_secs(if xfa { 60 } else { 10 });
-        if (pending.dialog.is_none() && pending.started.elapsed() > limit)
-            || (pending.dialog.is_some() && pending.started.elapsed() > Duration::from_secs(300))
-        {
+        let waiting = pending.dialog.is_some() || pending.picking;
+        if (!waiting && pending.started.elapsed() > limit) || (waiting && pending.started.elapsed() > Duration::from_secs(300)) {
             self.close_script_prompt(ctx, &pending);
             self.session.timeout_javascript(pending.run);
             self.button_chain = None;
@@ -588,6 +626,11 @@ impl PdfCraftApp {
         }
         if pending.dialog.is_none() {
             match pending.run.receiver.try_recv() {
+                Ok(InteractiveEvent::Prompt(ScriptPrompt::File(slot), reply)) => {
+                    pending.picking = true;
+                    pending.started = Instant::now();
+                    self.pick_script_file(slot, reply);
+                }
                 Ok(InteractiveEvent::Prompt(prompt, reply)) => match self.open_script_prompt(pending.run.id, prompt) {
                     Some((dialog, asked)) => {
                         pending.reply = Some(reply);
@@ -637,7 +680,7 @@ impl PdfCraftApp {
             }
         }
         // Input events wake egui immediately; idle prompts only need a coarse timeout check.
-        frame::request_repaint_after(ctx, if pending.dialog.is_some() { 1.0 } else { 0.016 });
+        frame::request_repaint_after(ctx, if waiting { 1.0 } else { 0.016 });
         self.script_pending = Some(pending);
     }
 }
@@ -741,6 +784,39 @@ mod review13_ui_tests {
     fn app(ctx: &egui::Context) -> (PdfCraftApp, DocId) {
         app_over(ctx, Arc::new(ScriptedFiles::new()))
     }
+    /// A form button that attaches a file opens the file picker and goes on with the file picked; with none picked
+    /// nothing is attached.
+    #[test]
+    fn a_forms_button_attaches_the_file_the_user_picks() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("pdfcraft-script-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Invoice.pdf");
+        std::fs::write(&path, b"made up").unwrap();
+        for (picked, attached) in [(Picked::Paths(vec![path.clone()]), 1), (Picked::Cancelled, 0), (Picked::Paths(vec![dir.join("gone.pdf")]), 0)] {
+            let (mut app, _) = app_over(&ctx, Arc::new(ScriptedFiles::answering([picked])));
+            let form = pdfcraft_xfa::fixtures::shell(
+                r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet><pageArea><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+<field name="add" w="100pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">event.target.importDataObject("N01_1");</script></event></field>
+</subform></template></xdp:xdp>"#,
+            );
+            app.open_bytes(&ctx, "form.pdf", None, form).unwrap();
+            let id = app.active_ids().unwrap().1;
+            assert!(app.start_ui_script(id, "", Some("add"), None));
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while app.script_pending.is_some() && Instant::now() < deadline {
+                app.poll_script_dialog(&ctx);
+                app.process_picks(&ctx);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(app.script_pending.is_none(), "the click ends");
+            let info = &app.session.get(id).unwrap().info;
+            assert_eq!(info.attachments.len(), attached);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Refused clicks and execution/prompt timeouts are visible, while stale runs stay silent.
     #[test]
     fn busy_and_timeout_notices_do_not_claim_worker_termination() {

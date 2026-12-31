@@ -3284,7 +3284,7 @@ mod data_objects {
             assert!(o.error.as_deref().is_some_and(|e| e.contains(says)), "{script}: {o:?}");
         }
         let o = xfa_click("event.target.createDataObject({cName: '../up/a.txt', cValue: 'x', cMIMEType: 'text/plain'})", &XfaDoc::default());
-        let expected = XfaEffect::SetAttachment { name: "a.txt".into(), bytes: b"x"[..].into(), mime: Some("text/plain".into()) };
+        let expected = XfaEffect::SetAttachment { name: "a.txt".into(), file: None, bytes: b"x"[..].into(), mime: Some("text/plain".into()) };
         assert_eq!(o.effects, [expected]);
     }
 

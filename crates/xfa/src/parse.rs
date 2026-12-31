@@ -840,6 +840,11 @@ fn check_mark(ui: Option<XmlNode>) -> &'static str {
     }
 }
 
+/// The language an element names.
+fn locale_of(n: XmlNode) -> Option<String> {
+    n.attribute("locale").filter(|l| !l.is_empty() && l.len() <= crate::locale::MAX_NAME).map(str::to_string)
+}
+
 /// A `<field>` element as the model's [`Field`]: its widget kind, caption, value, items,
 /// pictures (edit and data), scripts and access.
 fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
@@ -933,6 +938,9 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         validate_message,
         required: must_be_filled(validate_el),
         numeric,
+        decimal: value_el.is_some_and(|v| child(v, "decimal").or_else(|| child(v, "float")).is_some()),
+        locale: locale_of(n),
+        number_look: None,
         time,
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
@@ -1158,6 +1166,7 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         .and_then(|o| non_empty(o.attribute("target")))
         .or_else(|| child(n, "break").and_then(|b| non_empty(b.attribute("overflowTarget"))));
     Subform {
+        locale: locale_of(n),
         common,
         layout,
         children: children_out,
@@ -1534,6 +1543,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         cache: Default::default(),
     };
     crate::model::mark_switched(&mut tpl);
+    crate::locale::mark_numbers(&mut tpl, root);
     if let Some(shape) = crate::data::described_data(root) {
         crate::data::mark_undescribed(&mut tpl, &shape);
         tpl.described_paths = shape.paths();

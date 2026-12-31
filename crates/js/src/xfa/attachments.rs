@@ -124,9 +124,9 @@ pub(super) fn string_from_stream(_: &JsValue, args: &[JsValue], ctx: &mut Contex
 
 /// Give the attached file `name` the contents `bytes`: at once for the script (`dataObjects`, `getDataObjectContents`), and
 /// in the document when the script ends.
-fn write(name: String, bytes: Arc<[u8]>, mime: Option<String>, ctx: &mut Context) -> JsResult<()> {
+fn write(name: String, file: Option<String>, bytes: Arc<[u8]>, mime: Option<String>, ctx: &mut Context) -> JsResult<()> {
     let mut h = host(ctx)?.borrow_mut();
-    let e = XfaEffect::SetAttachment { name: name.clone(), bytes: Arc::clone(&bytes), mime: mime.clone() };
+    let e = XfaEffect::SetAttachment { name: name.clone(), file: file.clone(), bytes: Arc::clone(&bytes), mime: mime.clone() };
     // A file that wasn't kept whole is worse than none: the script hears of it.
     if !h.reserve(&e, payload(&e)) {
         return Err(error("the script's files are too large"));
@@ -136,7 +136,7 @@ fn write(name: String, bytes: Arc<[u8]>, mime: Option<String>, ctx: &mut Context
     let known = items.iter().position(|d| d.name == name);
     let info = DataObjectInfo {
         name: name.clone(),
-        path: name.clone(),
+        path: file.unwrap_or_else(|| name.clone()),
         description: None,
         mime_type: mime,
         size: Some(bytes.len() as u64),
@@ -159,7 +159,23 @@ pub(super) fn create(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
     let value = optional(&value, ctx)?.unwrap_or_default();
     let mime = named(args, 2, "cMIMEType", ctx)?;
     let mime = optional(&mime, ctx)?.filter(|m| m.len() <= MAX_LINE);
-    write(name, value.into_bytes().into(), mime, ctx)?;
+    write(name, None, value.into_bytes().into(), mime, ctx)?;
+    Ok(JsValue::undefined())
+}
+
+/// `importDataObject(cName)`: attach a file the user picks, called `cName` for the form's scripts. When the user picks
+/// none, nothing is attached. A script may not name the file itself (`cDIPath`).
+pub(super) fn import(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let name = file_name(args, "importDataObject", ctx)?;
+    let path = named(args, 1, "cDIPath", ctx)?;
+    if optional(&path, ctx)?.is_some_and(|p| !p.is_empty()) {
+        return Err(error("importDataObject: a form may not choose the file (cDIPath); the user picks it"));
+    }
+    let slot = crate::interaction::FileSlot::default();
+    super::globals::ask(crate::interaction::Prompt::File(slot.clone()), ctx)?;
+    let Some(picked) = slot.take() else { return Ok(JsValue::undefined()) };
+    let file = Some(super::model::clip(picked.name)).filter(|f| !f.is_empty() && *f != name);
+    write(name, file, picked.bytes, picked.mime, ctx)?;
     Ok(JsValue::undefined())
 }
 
@@ -168,14 +184,18 @@ pub(super) fn set_contents(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     let name = file_name(args, "setDataObjectContents", ctx)?;
     let given = named(args, 1, "oStream", ctx)?;
     let at = stream_index(&given, ctx)?;
-    let (bytes, mime) = {
+    let (bytes, mime, file) = {
         let h = host(ctx)?.borrow();
         let Some(known) = h.doc.data_objects.iter().find(|d| d.name == name) else {
             return Err(error(format!("setDataObjectContents: the document has no attached file {name}")));
         };
-        (h.files.streams.get(at).map(|(b, _)| Arc::clone(b)).unwrap_or_default(), known.mime_type.clone())
+        (
+            h.files.streams.get(at).map(|(b, _)| Arc::clone(b)).unwrap_or_default(),
+            known.mime_type.clone(),
+            Some(known.path.clone()).filter(|p| *p != name),
+        )
     };
-    write(name, bytes, mime, ctx)?;
+    write(name, file, bytes, mime, ctx)?;
     Ok(JsValue::undefined())
 }
 

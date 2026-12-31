@@ -162,6 +162,8 @@ pub struct Widget {
     /// Date and time fields: the Acrobat pattern of the display picture (`<format><picture>`), how
     /// the value shows when it isn't being typed in. `None`: as the edit pattern writes it.
     pub display_date: Option<String>,
+    /// A decimal field: how its number shows when it isn't being typed in.
+    pub number_look: Option<pdfcraft_model::number_look::NumberLook>,
     /// Where the field is shown: on screen, in print, or both (its annotation flags).
     pub views: Views,
     /// The field must be filled in (`Required`); a radio button, when its group must be.

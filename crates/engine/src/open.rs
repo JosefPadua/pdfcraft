@@ -9,7 +9,7 @@ use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
 use crate::{
     AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config,
     editor_signatures, guard, info_fields, js, note_warnings, print_preview_layers, recovered_render_password, render_threads, same_pages, xfa,
-    xfa_layout, xfa_values_from_datasets,
+    xfa_layout, xfa_outdated_layout, xfa_values_from_datasets,
 };
 
 /// Immutable session state needed while a document is prepared away from its owning thread.
@@ -181,6 +181,11 @@ impl Session {
             // A static XFA form, or a dynamic one laid out earlier: its datasets may hold values
             // filled in by another viewer since; give the fields those values.
             (Some(_), Ok(Ok(cos))) => {
+                // One an earlier version laid out and saved is drawn as this one draws it, unless that would lose something.
+                let (bytes, info, cos) = match xfa_outdated_layout(&cos).and_then(|work| rebase(&work).ok()) {
+                    Some(again) => again,
+                    None => (bytes, info, cos),
+                };
                 let report = pdfcraft_xfa::existing_layout(&cos);
                 let mut work = cos.clone();
                 let synced =

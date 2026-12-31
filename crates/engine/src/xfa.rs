@@ -1329,8 +1329,10 @@ impl<'a, 'b> Runner<'a, 'b> {
                     let contents = self.run.written.get(name).cloned();
                     self.run.out.requests.push(Request::OpenAttachment { name: name.clone(), open: *open, contents });
                 }
-                XfaEffect::SetAttachment { name, bytes, mime } => self.set_attachment(name, Some((Arc::clone(bytes), mime.as_deref()))),
-                XfaEffect::RemoveAttachment { name } => self.set_attachment(name, None),
+                XfaEffect::SetAttachment { name, file, bytes, mime } => {
+                    self.set_attachment(name, file.as_deref(), Some((Arc::clone(bytes), mime.as_deref())));
+                }
+                XfaEffect::RemoveAttachment { name } => self.set_attachment(name, None, None),
                 XfaEffect::ShowPanel(p) => self.run.out.requests.push(Request::ShowPanel(*p)),
                 XfaEffect::SetFocus(som) => {
                     self.focus_requests.push((self.run.out.requests.len(), Some(som.clone())));
@@ -1352,16 +1354,17 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// Give the attached file `name` the contents and type a script wrote (replacing the file of that name), or take it out.
-    fn set_attachment(&mut self, name: &str, file: Option<(Arc<[u8]>, Option<&str>)>) {
+    fn set_attachment(&mut self, name: &str, file: Option<&str>, contents: Option<(Arc<[u8]>, Option<&str>)>) {
         if pdfcraft_organize::attachment_keys(self.doc).iter().any(|k| k == name)
             && let Err(e) = pdfcraft_organize::delete_attachment(self.doc, name)
         {
             self.run.out.errors.push(format!("{name}: {e}"));
             return;
         }
-        if let Some((bytes, mime)) = file {
-            let mime = mime.or_else(|| pdfcraft_organize::mime_for_name(name));
-            if let Err(e) = pdfcraft_organize::add_attachment(self.doc, name, &bytes, None, mime, None) {
+        if let Some((bytes, mime)) = contents {
+            let file = file.unwrap_or(name);
+            let mime = mime.or_else(|| pdfcraft_organize::mime_for_name(file));
+            if let Err(e) = pdfcraft_organize::add_attachment_called(self.doc, name, file, &bytes, mime) {
                 self.run.out.errors.push(format!("{name}: {e}"));
             }
             self.run.written.insert(name.to_string(), bytes);

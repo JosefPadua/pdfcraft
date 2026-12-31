@@ -25,6 +25,9 @@ use common::{
 };
 pub(crate) use strip::USAGE_RIGHTS_REMOVED;
 use strip::drop_usage_rights;
+mod outdated;
+
+pub use outdated::layout_is_outdated;
 use strip::earlier_groups;
 pub use strip::{Stripped, XfaShape, existing_layout, strip, xfa_shape};
 
@@ -33,6 +36,10 @@ pub const SOM_KEY: &[u8] = b"PCSom";
 /// Private key on the AcroForm: what laying the form out produced, so a reopened file is not
 /// laid out again.
 pub const LAYOUT_KEY: &[u8] = b"PCXfaLayout";
+/// The look of the pages and fields PdfCraft writes for a form, kept as `/Version` of [`LAYOUT_KEY`] (none: 1). Raised
+/// when it changes enough that a form laid out before is to be laid out again (see [`layout_is_outdated`]): 2 is the
+/// form's own font, comb cells, square corners and crosses that fill their box.
+const LAYOUT_VERSION: i64 = 2;
 /// Private key on generated push buttons whose template has a click script: the button has no
 /// PDF action (the script is XFA's, not Acrobat JavaScript); PdfCraft runs the script by the
 /// field's SOM path.
@@ -40,6 +47,8 @@ pub const CLICK_KEY: &[u8] = b"PCXfaClick";
 /// Private key on generated date fields: text the date pattern doesn't read is kept, and shown,
 /// as typed, as an XFA form keeps it (the forms layer reads this key).
 pub const DATE_KEY: &[u8] = b"PCXfaDate";
+/// How a decimal field's number shows: `[decimal grouping minus least most]`, the symbols as text and the decimal places.
+pub const NUMBER_KEY: &[u8] = b"PCXfaNumber";
 /// Private key on the fields generated to name a signature field by its SOM path, one for each
 /// step of the path above it (`form1[0]`, then `page1[0]`): a new layout replaces them with the
 /// fields they hold.
@@ -355,6 +364,11 @@ impl Emitter<'_> {
                 }
                 if let Some(v) = &w.default {
                     d.set(b"DV".to_vec(), Object::String(PdfString::text(v)));
+                }
+                if let Some(look) = &w.number_look {
+                    let symbols = [look.decimal, look.grouping, look.minus].map(|c| Object::String(PdfString::text(&c.to_string())));
+                    let places = [look.min_places, look.max_places].map(|n| Object::Int(i64::try_from(n).unwrap_or(0)));
+                    d.set(NUMBER_KEY.to_vec(), Object::Array(symbols.into_iter().chain(places).collect()));
                 }
                 if let WidgetKind::Date(pattern) = &w.kind {
                     d.set(DATE_KEY.to_vec(), Object::Bool(true));
@@ -1432,6 +1446,7 @@ pub fn write_form(doc: &mut Document, form: &Form) -> Result<Written, XfaError> 
         acro.set(b"DA".to_vec(), Object::String(PdfString::literal(b"/Helv 0 Tf 0 g".to_vec())));
     }
     let mut mark = Dict::new();
+    mark.set(b"Version".to_vec(), Object::Int(LAYOUT_VERSION));
     mark.set(b"Pages".to_vec(), Object::Int(count as i64));
     mark.set(b"Fields".to_vec(), Object::Int(field_count as i64));
     mark.set(b"Warnings".to_vec(), Object::Array(warnings.iter().map(|w| Object::String(PdfString::text(w))).collect()));

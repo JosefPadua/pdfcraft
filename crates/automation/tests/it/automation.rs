@@ -3765,6 +3765,23 @@ fn pdf_of(objs: &[&str]) -> Vec<u8> {
     out
 }
 
+/// A validate script's message: the value is kept, so without it nothing tells that it is not valid.
+#[test]
+fn form_fill_reports_what_an_xfa_forms_scripts_showed() {
+    let dir = workdir("form-fill-alerts");
+    std::fs::write(dir.join("form.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::scripted_template())).unwrap();
+    let mut a = Automation::new();
+    let opened = ok(&mut a, "doc_open", json!({ "path": dir.join("form.pdf") }));
+    let doc = opened["doc"].as_u64().unwrap();
+    let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let qty = fields["fields"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).find(|n| n.starts_with("qty")).unwrap().to_string();
+    let r = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { &qty: "500" } }));
+    assert_eq!(r["alerts"].as_array().map(Vec::len), Some(1), "{r}");
+    assert_eq!(r["alerts"][0]["message"], "Quantity must be 100 or less");
+    let r = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { &qty: "5" } }));
+    assert_eq!(r["alerts"], Value::Null, "a valid value shows nothing: {r}");
+}
+
 /// #4018: `form_fill` warns about a value its box cuts off at the field's fixed font size (the
 /// value is saved whole), and not about one that fits.
 #[test]

@@ -16,5 +16,8 @@ mod page_templates;
 mod private_image_resize;
 mod private_text_glyphs;
 mod rename_name_length;
+mod xfa_attach;
+mod xfa_numbers;
+mod xfa_outdated;
 mod xfa_own_font;
 mod xfa_repeat;

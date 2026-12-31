@@ -11,6 +11,44 @@ pub struct MenuItem {
     pub marked: bool,
     pub children: Vec<MenuItem>,
 }
+/// A file the user picked for a script.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PickedFile {
+    /// Its own name, without a folder.
+    pub name: String,
+    pub bytes: std::sync::Arc<[u8]>,
+    pub mime: Option<String>,
+}
+
+/// Where the viewer puts the file picked for a [`Prompt::File`], before it answers with the file's name.
+#[derive(Clone, Default)]
+pub struct FileSlot(std::sync::Arc<std::sync::Mutex<Option<PickedFile>>>);
+
+impl FileSlot {
+    pub fn put(&self, file: PickedFile) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(file);
+    }
+
+    pub(crate) fn take(&self) -> Option<PickedFile> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+    }
+}
+
+impl std::fmt::Debug for FileSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FileSlot")
+    }
+}
+
+impl PartialEq for FileSlot {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Most bytes of a file a script takes in.
+pub const MAX_PICKED_BYTES: usize = crate::xfa::MAX_PAYLOAD;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Prompt {
     Menu(Vec<MenuItem>),
@@ -24,6 +62,8 @@ pub enum Prompt {
     Alert(crate::Message),
     /// `app.execDialog`: the form's own dialog, answered as [`crate::dialog`] says.
     Dialog(Box<crate::dialog::DialogSpec>),
+    /// A file to attach: the user picks one, the viewer puts it in the slot and answers with its name.
+    File(FileSlot),
 }
 
 impl Prompt {

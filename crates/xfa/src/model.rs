@@ -575,6 +575,8 @@ pub struct ScriptObject {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Subform {
     pub common: Common,
+    /// The language its content is in, unless something inside names another.
+    pub locale: Option<String>,
     pub layout: Layout,
     /// `<variables><script name="…">`: JavaScript objects the subform's scripts call by name.
     pub script_objects: Vec<ScriptObject>,
@@ -756,6 +758,12 @@ pub struct Field {
     pub validate_message: Option<String>,
     /// Numeric fields (numericEdit, or a decimal/integer/float value) give scripts numbers.
     pub numeric: bool,
+    /// Its value is a decimal number (`<value><decimal/>` or `<float/>`).
+    pub decimal: bool,
+    /// The language it names itself.
+    pub locale: Option<String>,
+    /// How its number shows when not being edited: as its language writes it, for a field with no display picture.
+    pub number_look: Option<pdfcraft_model::number_look::NumberLook>,
     /// Its value is a time of day (`<value><time/>`), held in the data as `HH:MM:SS`.
     pub time: bool,
     /// The display picture clause (`<format><picture>`), e.g. `date{YYYYMMDD}`: how the value

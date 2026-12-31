@@ -150,7 +150,7 @@ fn console_println(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
 
 /// Ask the user `prompt`: the next of the event's answers (headless runs), else the user when the viewer can ask; `None`
 /// when it was closed or nobody can be asked.
-fn ask(prompt: Prompt, ctx: &mut Context) -> JsResult<Option<String>> {
+pub(super) fn ask(prompt: Prompt, ctx: &mut Context) -> JsResult<Option<String>> {
     let given = host(ctx)?.borrow_mut().next_answer();
     match given {
         Some(answer) => Ok(answer),
@@ -336,6 +336,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let acrobat_doc = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(export_data_object), js_string!("exportDataObject"), 4)
         .function(NativeFunction::from_fn_ptr(super::attachments::create), js_string!("createDataObject"), 4)
+        .function(NativeFunction::from_fn_ptr(super::attachments::import), js_string!("importDataObject"), 3)
         .function(NativeFunction::from_fn_ptr(super::attachments::contents), js_string!("getDataObjectContents"), 2)
         .function(NativeFunction::from_fn_ptr(super::attachments::set_contents), js_string!("setDataObjectContents"), 3)
         .function(NativeFunction::from_fn_ptr(super::attachments::remove), js_string!("removeDataObject"), 1)

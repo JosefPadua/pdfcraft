@@ -139,9 +139,11 @@ pub enum XfaEffect {
         name: String,
         open: bool,
     },
-    /// `event.target.createDataObject(…)` or `setDataObjectContents(…)`: the attached file `name` holds `bytes` from now on.
+    /// `event.target.createDataObject(…)`, `importDataObject(…)` or `setDataObjectContents(…)`: the attached file `name` holds `bytes` from now on.
     SetAttachment {
         name: String,
+        /// The file's own name, when it is not `name`.
+        file: Option<String>,
         bytes: std::sync::Arc<[u8]>,
         mime: Option<String>,
     },
@@ -271,7 +273,9 @@ pub(super) fn payload(e: &XfaEffect) -> usize {
         XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
         XfaEffect::SetItems { som, items } => items.iter().fold(som.len(), |n, (v, t)| n.saturating_add(v.len()).saturating_add(t.len())),
         XfaEffect::OpenAttachment { name, .. } | XfaEffect::RemoveAttachment { name } => name.len(),
-        XfaEffect::SetAttachment { name, bytes, mime } => name.len().saturating_add(bytes.len()).saturating_add(mime.as_ref().map_or(0, String::len)),
+        XfaEffect::SetAttachment { name, file, bytes, mime } => {
+            [file, mime].into_iter().flatten().fold(name.len().saturating_add(bytes.len()), |n, s| n.saturating_add(s.len()))
+        }
         XfaEffect::MessageBox(m) => m.bytes(),
         XfaEffect::LaunchUrl(s) | XfaEffect::SetFocus(s) => s.len(),
         XfaEffect::ResetData(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),

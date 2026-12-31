@@ -32,7 +32,8 @@ pub mod view;
 mod xmp;
 
 pub use attachments::{
-    AttachmentMetadata, add_attachment, attachment_keys, attachment_metadata, delete_attachment, mime_for_name, set_attachment_description,
+    AttachmentMetadata, add_attachment, add_attachment_called, attachment_keys, attachment_metadata, delete_attachment, mime_for_name,
+    set_attachment_description,
 };
 pub use boxes::{BoxSpec, PageBox, defined_page_boxes, page_boxes, set_page_box};
 pub use comments::import_comments;

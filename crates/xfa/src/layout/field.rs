@@ -336,6 +336,7 @@ impl Layouter<'_> {
             no_scroll: f.no_scroll,
             comb: f.comb,
             display_date,
+            number_look: f.number_look.clone(),
             // `push` sets where it shows.
             views: Views::ALL,
             required: f.required,
