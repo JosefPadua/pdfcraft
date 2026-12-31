@@ -866,6 +866,7 @@ impl PdfCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_script_dialog(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
         self.start_saves_after_script(ctx);
         // Notices raised outside `ui` (opened files, the control channel) translate too.
         let lang = i18n::Lang::from_pref(&self.language);

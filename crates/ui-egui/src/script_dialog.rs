@@ -587,9 +587,11 @@ impl PdfCraftApp {
     /// Receive worker prompts/results and invalidate stale or timed-out interactions before applying their edits.
     pub(crate) fn poll_script_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut pending) = self.script_pending.take() else { return };
-        // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
+        // An XFA click reads no view state: scrolling, zooming or another tab coming forward while it runs leaves it be.
         let xfa = pending.run.is_xfa();
-        let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
+        let open = self.views.iter().any(|v| v.id == pending.run.id);
+        let current = ((xfa && open)
+            || self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
             || self.compare.as_ref().is_some_and(|c| {
                 c.side_by_side
                     && (c.old == pending.run.id || c.new == pending.run.id)
@@ -602,8 +604,8 @@ impl PdfCraftApp {
             self.session.discard_javascript(&pending.run);
             // A button chain waiting on a dropped script stops there.
             self.button_chain = None;
-            // The user clicked an XFA button and saw nothing happen: say why.
-            if xfa {
+            // The user clicked an XFA button and saw nothing happen: say why. Closing the document needs no words.
+            if xfa && open {
                 self.notify("The document changed while the form's script ran; what it did was not kept");
             }
             return;
@@ -762,10 +764,13 @@ mod review_tests {
 #[cfg(test)]
 mod review13_ui_tests {
     use super::*;
+    use craft::dialogs::save::SaveTarget;
     use craft::host::{AppInfo, Host, Picked, ScriptedFiles, Wake};
     use craft::platform::clipboard::{Clipboard, EventClipboard};
     use craft::platform::open::FileIntake;
     use craft::platform::watch::FileWatch;
+    use craft::quit::CloseAnswer;
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
     use craft::ui::notices::PostedNotice;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -822,37 +827,111 @@ mod review13_ui_tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A save asked for while a form button's script runs waits for it: what the script did is in the saved file.
-    #[test]
-    fn a_save_waits_for_the_forms_script() {
-        let ctx = egui::Context::default();
-        let path = std::env::temp_dir().join(format!("pdfcraft-save-after-script-{}.pdf", std::process::id()));
-        let form = pdfcraft_xfa::fixtures::shell(
+    /// A form whose button attaches a file and whose own save script changes a field.
+    fn attaching_form() -> Vec<u8> {
+        pdfcraft_xfa::fixtures::shell(
             r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
 <subform name="form" layout="tb"><pageSet><pageArea><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
 <field name="add" w="100pt" h="20pt"><ui><button/></ui><event activity="click"><script contentType="application/x-javascript">event.target.createDataObject("made.txt", "made up");</script></event></field>
 <event activity="preSave"><script contentType="application/x-javascript">form.saved.rawValue = "yes";</script></event>
 <field name="saved" w="100pt" h="20pt"><ui><textEdit/></ui></field>
 </subform></template></xdp:xdp>"#,
-        );
-        let (mut app, _) = app(&ctx);
-        app.open_bytes(&ctx, "form.pdf", Some(path.to_string_lossy().into_owned()), form).unwrap();
+        )
+    }
+    /// The app with [`attaching_form`] open from `path`, its button just clicked.
+    fn clicked(ctx: &egui::Context, files: Arc<ScriptedFiles>, path: &std::path::Path) -> (PdfCraftApp, DocId) {
+        let (mut app, _) = app_over(ctx, files);
+        app.open_bytes(ctx, "form.pdf", Some(path.to_string_lossy().into_owned()), attaching_form()).unwrap();
         let id = app.active_ids().unwrap().1;
         assert!(app.start_ui_script(id, "", Some("add"), None));
-        assert!(!app.save_active(&ctx, craft::dialogs::save::SaveTarget::InPlace), "not while the script runs");
+        assert!(app.script_runs_on(id));
+        (app, id)
+    }
+    /// Pass by pass until the script has ended and the saves that waited for it are done.
+    fn settle(app: &mut PdfCraftApp, ctx: &egui::Context) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        while !app.saves_after_script.is_empty() && Instant::now() < deadline {
-            app.poll_script_dialog(&ctx);
-            app.start_saves_after_script(&ctx);
+        while (app.script_pending.is_some() || !app.saves_after_script.is_empty() || app.pending_save.is_some()) && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            app.start_saves_after_script(ctx);
+            app.save_flow_pass(ctx);
             std::thread::sleep(Duration::from_millis(5));
         }
-        // The scripted file service writes no real file: read what the save wrote.
-        let saved = app.session.get(id).unwrap().saved_bytes().to_vec();
-        let (mut check, _) = self::app(&ctx);
-        check.open_bytes(&ctx, "again.pdf", None, saved).unwrap();
-        let again = check.active_ids().unwrap().1;
-        let names: Vec<_> = check.session.get(again).unwrap().info.attachments.iter().map(|a| a.name.clone()).collect();
-        assert_eq!(names, ["made.txt"]);
+        assert!(app.script_pending.is_none() && app.saves_after_script.is_empty() && app.pending_save.is_none(), "everything ends");
+    }
+    fn attached(ctx: &egui::Context, saved: Vec<u8>) -> Vec<String> {
+        let (mut check, _) = app(ctx);
+        check.open_bytes(ctx, "again.pdf", None, saved).unwrap();
+        let id = check.active_ids().unwrap().1;
+        check.session.get(id).unwrap().info.attachments.iter().map(|a| a.name.clone()).collect()
+    }
+    fn form_path() -> PathBuf {
+        std::env::temp_dir().join("pdfcraft-form-with-a-script-at-work.pdf")
+    }
+
+    /// A save asked for while a form button's script runs waits for it: what the script did is in the saved file.
+    #[test]
+    fn a_save_waits_for_the_forms_script() {
+        let ctx = egui::Context::default();
+        let files = Arc::new(ScriptedFiles::new());
+        let (mut app, _) = clicked(&ctx, Arc::clone(&files), &form_path());
+        assert!(!app.save_active(&ctx, SaveTarget::InPlace), "not while the script runs");
+        settle(&mut app, &ctx);
+        assert_eq!(attached(&ctx, files.file(&form_path()).unwrap()), ["made.txt"]);
+    }
+
+    /// Save As asked for while the script runs opens its picker once the script ends.
+    #[test]
+    fn a_save_as_waits_for_the_forms_script() {
+        let ctx = egui::Context::default();
+        let copy = std::env::temp_dir().join("pdfcraft-form-copy.pdf");
+        let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: copy.clone(), file_type: None }]));
+        let (mut app, _) = clicked(&ctx, Arc::clone(&files), &form_path());
+        assert!(!app.save_active(&ctx, SaveTarget::As));
+        settle(&mut app, &ctx);
+        assert_eq!(attached(&ctx, files.file(&copy).unwrap()), ["made.txt"]);
+        assert!(files.file(&form_path()).is_none(), "the form's own file is left alone");
+    }
+
+    /// Closing the tab, all tabs, the window or the app while the script runs asks, as with any unsaved work: Save
+    /// waits for the script, and Don't Save closes at once.
+    #[test]
+    fn closing_asks_while_the_forms_script_runs() {
+        let ctx = egui::Context::default();
+        let closes: [fn(&mut PdfCraftApp, &egui::Context); 4] = [
+            |app, ctx| app.request_close_tab(ctx, app.active.unwrap()),
+            |app, ctx| app.close_all(ctx),
+            |app, ctx| assert!(!app.request_quit(ctx)),
+            |app, ctx| assert_eq!(app.close_requested(ctx), craft::ui::shell::embed::CloseDecision::Hold),
+        ];
+        for close in closes {
+            for answer in [CloseAnswer::Save, CloseAnswer::DontSave] {
+                let files = Arc::new(ScriptedFiles::new());
+                let (mut app, id) = clicked(&ctx, Arc::clone(&files), &form_path());
+                close(&mut app, &ctx);
+                assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>(), "the question is asked");
+                assert!(app.views.iter().any(|v| v.id == id), "and the form stays open");
+                app.answer_close(&ctx, answer, false);
+                assert_eq!(app.views.iter().any(|v| v.id == id), answer == CloseAnswer::Save, "Don't Save waits for nothing");
+                app.posted_notices.clear();
+                settle(&mut app, &ctx);
+                assert!(app.views.iter().all(|v| v.id != id), "closed");
+                let saved = files.file(&form_path()).map(|bytes| attached(&ctx, bytes));
+                assert_eq!(saved, (answer == CloseAnswer::Save).then(|| vec!["made.txt".to_string()]));
+                if answer == CloseAnswer::DontSave {
+                    assert!(app.posted_notices.is_empty(), "the user chose to drop it: {:?}", app.posted_notices);
+                }
+            }
+        }
+    }
+
+    /// Another tab coming forward while the script runs doesn't throw its work away.
+    #[test]
+    fn a_forms_script_goes_on_behind_another_tab() {
+        let ctx = egui::Context::default();
+        let (mut app, id) = clicked(&ctx, Arc::new(ScriptedFiles::new()), &form_path());
+        app.active = Some(0);
+        settle(&mut app, &ctx);
+        assert_eq!(app.session.get(id).unwrap().info.attachments.len(), 1);
     }
 
     /// Refused clicks and execution/prompt timeouts are visible, while stale runs stay silent.

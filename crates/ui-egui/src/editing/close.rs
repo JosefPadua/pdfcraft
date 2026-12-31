@@ -210,7 +210,7 @@ impl PdfCraftApp {
     }
 
     /// Gives the guard the user's answer for the document it asks about.
-    fn answer_close(&mut self, ctx: &egui::Context, answer: CloseAnswer, all: bool) {
+    pub(crate) fn answer_close(&mut self, ctx: &egui::Context, answer: CloseAnswer, all: bool) {
         let Some(scope) = self.close_guard.as_ref().map(|g| g.scope()) else { return };
         // Quitting closes the unsaved tabs one by one (and brings each forward to save it):
         // remember what was open, and which tab was active, before the first one goes (#442).

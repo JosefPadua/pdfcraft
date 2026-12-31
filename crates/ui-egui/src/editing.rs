@@ -1838,8 +1838,13 @@ impl PdfCraftApp {
         true
     }
 
-    /// Whether tab `index` has work that isn't saved: edits, or form typing not committed yet.
+    /// Whether tab `index` has work that isn't saved: edits, form typing not committed yet, or a form script still
+    /// at work, whose changes come when it ends.
     pub(crate) fn has_unsaved_work(&self, index: usize) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.views.get(index).is_some_and(|v| self.script_runs_on(v.id)) {
+            return true;
+        }
         self.views.get(index).and_then(|v| self.session.get(v.id)).is_some_and(|doc| doc.dirty) || self.has_unsaved_typing(index)
     }
 
