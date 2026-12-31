@@ -804,6 +804,21 @@ fn custom_pages_per_sheet_takes_columns_by_rows() {
     assert!(h.state().print_draft.settings(4, &[]).is_err());
 }
 
+/// The columns and rows of a custom grid are counts: "2 col" is a width in columns of text, and rows are no columns.
+#[test]
+fn a_custom_grid_counts_its_columns_and_rows_without_a_unit() {
+    let mut h = harness();
+    h.open();
+    h.set("handling", json!("multiple"));
+    h.set("per_sheet", json!("custom"));
+    h.run_steps(2);
+    for name in ["Columns", "Rows"] {
+        let node = h.get_by_role_and_label(Role::SpinButton, name);
+        let shown = node.accesskit_node().value().unwrap_or_default();
+        assert!(!shown.is_empty() && shown.chars().all(|c| c.is_ascii_digit()), "{name}: {shown}");
+    }
+}
+
 /// A Save as PDF whose pick or write fails leaves the dialog open with its settings, and the held OK refused.
 fn refused_save_keeps_the_dialog(files: ScriptedFiles) {
     let mut h = rig_on(files, |app| {

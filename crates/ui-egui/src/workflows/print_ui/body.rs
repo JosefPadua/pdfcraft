@@ -372,8 +372,10 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     let per = if d.custom_grid { CUSTOM_GRID.to_owned() } else { d.per_sheet.to_string() };
     params.push(multiple(choice("per_sheet", row_label(tl!("Pages per sheet:")), per_sheet, &per)));
     let grid = (1.0, print::MAX_GRID as f64);
-    params.push(multiple(number("cols", lbl(tl!("Columns")), grid, d.cols as f64, 1.0, 0, UnitKind::Columns)).visible_when("per_sheet", CUSTOM_GRID));
-    params.push(multiple(number("rows", lbl(tl!("Rows")), grid, d.rows as f64, 1.0, 0, UnitKind::Columns)).visible_when("per_sheet", CUSTOM_GRID));
+    // Plain counts: the unit "col" is a width in columns of text.
+    let count = |key: &str, label: Label, value: usize| Param::new(key, label, ParamKind::number(Some(grid.0), Some(grid.1), value as f64, 1.0, 0));
+    params.push(multiple(count("cols", lbl(tl!("Columns")), d.cols)).visible_when("per_sheet", CUSTOM_GRID));
+    params.push(multiple(count("rows", lbl(tl!("Rows")), d.rows)).visible_when("per_sheet", CUSTOM_GRID));
     let order = options(
         &ORDER,
         vec![
