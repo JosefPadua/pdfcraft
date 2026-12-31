@@ -68,13 +68,17 @@ pub(super) fn build(
         (Ok(_), Some(shown)) => shown_sheet(input, shown, thumbs, source, ctx),
     };
     sheet.notes.splice(0..0, job_notes(input));
+    sheet.warnings = job_warnings(input);
     (sheet, Some(pager))
 }
 
-/// What stands under the pager: the sheet's size, the pages on it when it holds several, and the paper the whole job
-/// takes (the pager counts printed sides).
+/// The quiet line under the pager: the scale of a page printed one to a sheet, the pages on a sheet that holds several,
+/// and the paper the whole job takes (the pager counts printed sides).
 fn readout(d: &PrintDraft, shown: &Sheet, sides: usize) -> String {
-    let mut parts = vec![d.units.size(shown.size.0, shown.size.1)];
+    let mut parts = Vec::new();
+    if let Some(scale) = page_scale(d, shown) {
+        parts.push(crate::i18n::fmt(tl!("PDF scale: {scale}%"), &[("scale", &format!("{scale:.2}"))]));
+    }
     if d.handling == Handling::Multiple {
         let mut pages: Vec<usize> = shown.placed.iter().map(|p| p.page).collect();
         pages.sort_unstable();
@@ -92,10 +96,15 @@ fn readout(d: &PrintDraft, shown: &Sheet, sides: usize) -> String {
     parts.join(" · ")
 }
 
-/// What to know about the job whichever sheet is shown: what is wrong with the printer first, then the page printed and
-/// what to do with the sheets.
-fn job_notes(input: SheetInput<'_>) -> Vec<Label> {
-    let SheetInput { d, sizes, no_printers, .. } = input;
+/// The scale of the page in percent, where one page goes on each sheet.
+fn page_scale(d: &PrintDraft, shown: &Sheet) -> Option<f64> {
+    let placed = shown.placed.first().filter(|_| d.handling == Handling::Size)?;
+    Some(placed.matrix.0[0].hypot(placed.matrix.0[1]) * 100.0)
+}
+
+/// What is wrong with the printers, whichever sheet is shown.
+fn job_warnings(input: SheetInput<'_>) -> Vec<Label> {
+    let SheetInput { d, no_printers, .. } = input;
     let mut notes = Vec::new();
     // The spooler answered with no printer at all (#160): say so, rather than leaving Save as PDF looking like the only
     // thing PdfCraft can do.
@@ -105,6 +114,13 @@ fn job_notes(input: SheetInput<'_>) -> Vec<Label> {
     if let Some(e) = d.driver_settings_error.as_ref().or(d.driver_error.as_ref()) {
         notes.push(lbl(crate::i18n::fmt(tl!("Couldn't open the printer's preferences: {e}"), &[("e", e)])));
     }
+    notes
+}
+
+/// What to know about the job whichever sheet is shown.
+fn job_notes(input: SheetInput<'_>) -> Vec<Label> {
+    let SheetInput { d, sizes, .. } = input;
+    let mut notes = Vec::new();
     // Windows says which drivers can't print two-sided as they're asked; they keep their own setting.
     if d.printer_two_sided() == Some(false) {
         notes.push(lbl(tl!(
@@ -114,7 +130,10 @@ fn job_notes(input: SheetInput<'_>) -> Vec<Label> {
     if d.cut_and_stack() {
         notes.push(lbl(tl!("Print single-sided. Keep the sheets in order, cut at the marks, then stack the piles left to right, top to bottom.")));
     }
-    if let Some(&(width, height)) = sizes.get(d.current_page) {
+    // The Paper list says the paper's size already.
+    let (across, down) = d.paper_size();
+    let same = |(w, h): (f64, f64)| ((w - across).abs() < 1.0 && (h - down).abs() < 1.0) || ((w - down).abs() < 1.0 && (h - across).abs() < 1.0);
+    if let Some(&(width, height)) = sizes.get(d.current_page).filter(|size| !same(**size)) {
         notes.push(lbl(crate::i18n::fmt(tl!("PDF page: {size}"), &[("size", &d.units.size(width, height))])));
     }
     notes
@@ -174,15 +193,11 @@ fn shown_sheet(
     let borders = shown.borders.iter().map(|b| Rect::from_two_pos(to_paper(b[0], b[1]), to_paper(b[2], b[3]))).collect();
     let cuts = shown.lines.iter().map(|l| [to_paper(l[0], l[1]), to_paper(l[2], l[3])]).collect();
     let mut notes = Vec::new();
-    if d.handling == Handling::Size
-        && let Some(p) = shown.placed.first()
-    {
-        let scale = p.matrix.0[0].hypot(p.matrix.0[1]) * 100.0;
-        notes.push(lbl(crate::i18n::fmt(tl!("PDF scale: {scale}%"), &[("scale", &format!("{scale:.2}"))])));
-        notes.push(lbl(tl!("Printer paper and scaling may differ. Check driver settings.")));
-        if (scale - 100.0).abs() > 0.01 {
-            notes.push(lbl(tl!("Drawing scale changes. Use Actual size for full-scale plans.")));
-        }
+    // One of the two: a page already printed at another size needs no word on what the driver may add.
+    match page_scale(d, shown) {
+        Some(scale) if (scale - 100.0).abs() > 0.01 => notes.push(lbl(tl!("Drawing scale changes. Use Actual size for full-scale plans."))),
+        Some(_) => notes.push(lbl(tl!("Printer paper and scaling may differ. Check driver settings."))),
+        None => {}
     }
     PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes)
 }

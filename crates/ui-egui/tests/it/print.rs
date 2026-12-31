@@ -247,15 +247,15 @@ impl Rig {
         (fields["sheet"].as_u64().unwrap_or(0), fields["sheets"].as_u64().unwrap_or(0))
     }
 
-    /// Whether the dialog shows a note with this text in it.
+    /// Whether the dialog shows a note with this text in it. The announcement of a new note is not one.
     pub(crate) fn has_note(&self, text: &str) -> bool {
-        self.query_by_label_contains(text).is_some()
+        self.query_all_by_label_contains(text).any(|node| node.accesskit_node().role() != Role::Status)
     }
 
     /// Whether the preview shows why the draft can't print a document of `pages` pages, as the draft gives the reason.
     fn preview_says_why(&self, pages: usize) -> bool {
         let why = self.state().print_draft.settings(pages, &[]).expect_err("the draft can't print");
-        self.query_by_label_contains(&why).is_some()
+        self.has_note(&why)
     }
 
     /// Adds a custom paper through the custom row, as automation does: its fields, then its Add.
@@ -792,10 +792,12 @@ fn the_preview_says_which_pages_a_sheet_holds_and_the_paper_it_takes() {
     h.set("handling", json!("multiple"));
     h.set("per_sheet", json!("4"));
     assert_eq!(h.pager(), (1, 3));
+    // Past the frames in which the change is announced too.
+    h.run_steps(2);
     h.get_by_label_contains("Pages 1-4 · 2 sheets of paper");
     for _ in 0..2 {
         h.get_by_role_and_label(Role::Button, "Next").click();
-        h.run_steps(2);
+        h.run_steps(4);
     }
     h.get_by_label_contains("Page 9 · 2 sheets of paper");
     h.pick(None);
@@ -1003,8 +1005,8 @@ fn architectural_page_can_be_matched_at_100_percent() {
     h.get_by_label("PDF page: 36.00 × 24.00 in");
     h.action("paper.match");
     h.run_steps(1);
-    h.get_by_label("PDF scale: 100.00%");
-    h.get_by_label("36.00 × 24.00 in");
+    h.get_by_label_contains("PDF scale: 100.00%");
+    assert!(!h.has_note("PDF page: "), "the Paper list says the size already");
     h.get_by_label("Printer paper and scaling may differ. Check driver settings.");
     assert_eq!(h.state().print_draft.paper_name(), "ARCH D (24 x 36 in)");
     let settings = h.state().print_draft.settings(1, &[]).unwrap();
@@ -1033,7 +1035,11 @@ fn a_dimmed_paper_button_says_why() {
     h.pick(None);
     let dimmed = |h: &Rig, name: &str| h.get_by_role_and_label(Role::Button, name).accesskit_node().is_disabled();
     let says = |h: &Rig, why: &str| h.query_by_label_contains(why).is_some();
-    assert!(dimmed(&h, "Page Setup…") && says(&h, "Save as PDF has no printer settings"));
+    // Only where the system has such a dialog.
+    assert_eq!(h.query_by_role_and_label(Role::Button, "Page Setup…").is_some(), spool::HAS_PRINTER_PREFERENCES);
+    if spool::HAS_PRINTER_PREFERENCES {
+        assert!(dimmed(&h, "Page Setup…") && says(&h, "Save as PDF has no printer settings"));
+    }
     // The 300 x 400 pt fixture is not a standard sheet.
     assert!(dimmed(&h, "Match page at 100%") && says(&h, "size of any standard or printer paper"));
     let letter = h.state().session.create_blank(612.0, 792.0, 1).unwrap();
@@ -2100,7 +2106,7 @@ fn too_much_creep_for_a_thick_booklet_is_explained_in_the_preview() {
     h.run_steps(2);
     h.state_mut().print_draft.creep = 5.0;
     h.run_steps(2);
-    h.get_by_label_contains("Reduce Creep");
+    assert!(h.has_note("Reduce Creep"));
     h.state_mut().print_draft.creep = 0.5;
     h.run_steps(2);
     assert!(h.query_by_label_contains("Reduce Creep").is_none(), "a creep that fits lays the booklet out");
@@ -2423,4 +2429,195 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.pick(Some("Stacker"));
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
+}
+
+/// The dialog on a three-page Letter document, whose page a standard paper matches, with a printer listed.
+fn letter_print() -> Rig {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let letter = h.state().session.create_blank(612.0, 792.0, 3).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "letter.pdf", None, letter.as_ref().clone()).unwrap();
+    h.run_steps(3);
+    h.open();
+    h.settle();
+    h
+}
+
+impl Rig {
+    /// The role, the name and the place of the focused control.
+    fn focus(&self) -> (Role, String, egui::Rect) {
+        use egui_kittest::kittest::By;
+        let node = self.query(By::new().predicate(|n| n.is_focused())).expect("a control has the focus");
+        (node.accesskit_node().role(), node.accesskit_node().label().unwrap_or_default(), node.rect())
+    }
+
+    /// Tabs on until the control `name` has the focus.
+    fn tab_to(&mut self, role: Role, name: &str) {
+        for _ in 0..60 {
+            if self.focus().0 == role && self.focus().1 == name {
+                return;
+            }
+            self.key_press(egui::Key::Tab);
+            self.run_steps(2);
+        }
+        panic!("Tab never reached {role:?} {name}");
+    }
+
+    /// The options of the dialog that are chosen, of `names`.
+    fn chosen<'n>(&self, names: &[&'n str]) -> Vec<&'n str> {
+        let on =
+            |name: &&&str| self.get_by_role_and_label(Role::RadioButton, name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True);
+        names.iter().filter(on).copied().collect()
+    }
+}
+
+const SCALES: [&str; 4] = ["Fit", "Actual size", "Shrink oversized pages", "Custom scale"];
+
+/// Custom scale stands on its own line, after the options it belongs to: it is still one choice of four.
+#[test]
+fn a_custom_scale_and_the_other_sizes_are_one_choice() {
+    use pdfcraft_engine::print::layout;
+    let mut h = letter_print();
+    let placed = |h: &Rig| layout(&[(612.0, 792.0)], &h.state().print_draft.settings(3, &[]).unwrap()).unwrap()[0].placed[0];
+    assert_eq!(h.chosen(&SCALES), ["Fit"]);
+    h.get_by_role_and_label(Role::RadioButton, "Custom scale").click();
+    h.run_steps(3);
+    h.set("custom_scale", json!(50.0));
+    assert_eq!(h.chosen(&SCALES), ["Custom scale"]);
+    let half = placed(&h);
+    h.get_by_role_and_label(Role::RadioButton, "Fit").click();
+    h.run_steps(3);
+    assert_eq!(h.chosen(&SCALES), ["Fit"]);
+    assert_ne!(format!("{half:?}"), format!("{:?}", placed(&h)), "the page is laid out anew");
+}
+
+/// A paper the list does not have is refused by name, and the paper stays.
+#[test]
+fn a_paper_the_list_does_not_have_is_refused() {
+    let mut h = letter_print();
+    let before = h.state().print_draft.paper_name();
+    let (ctx, id) = (h.ctx.clone(), h.id());
+    let refused = h.h.state_mut().dialogs.set_json_field(&ctx, id, "paper", json!("No such paper"));
+    assert!(refused.is_err(), "{refused:?}");
+    h.run_steps(3);
+    assert_eq!(h.state().print_draft.paper_name(), before);
+    assert_eq!(h.listed()["paper"], json!(before));
+}
+
+/// Tab goes through the options as they are read, line by line, then to the pager and the buttons, and round again;
+/// Shift+Tab goes back the same way.
+#[test]
+fn tab_follows_the_print_dialog_as_it_is_read() {
+    let mut h = letter_print();
+    let start = h.focus();
+    let mut stops = vec![start.clone()];
+    for _ in 0..60 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+        if h.focus() == start {
+            break;
+        }
+        stops.push(h.focus());
+    }
+    let names: Vec<&str> = stops.iter().map(|(_, name, _)| name.as_str()).collect();
+    assert_eq!(h.focus(), start, "the focus comes round: {names:?}");
+    // From the first option on: the dialog opens on a control in the middle of the way.
+    let first = names.iter().position(|name| name.starts_with("Printer")).unwrap_or_else(|| panic!("{names:?}"));
+    stops.rotate_left(first);
+    let names: Vec<&str> = stops.iter().map(|(_, name, _)| name.as_str()).collect();
+    let preview = h.get_by_role_and_label(Role::Button, "Next").rect().left() - 200.0;
+    let (options, rest): (Vec<_>, Vec<_>) = stops.iter().partition(|(.., rect)| rect.left() < preview);
+    assert!(stops.iter().take(options.len()).eq(options.iter().copied()), "the options come before the pager and the buttons: {names:?}");
+    for pair in options.windows(2) {
+        let (one, next) = (pair[0].2, pair[1].2);
+        let below = next.center().y > one.center().y + 6.0;
+        assert!(below || next.left() > one.left(), "{:?} then {:?}: {names:?}", pair[0], pair[1]);
+    }
+    assert_eq!(rest.last().map(|(_, name, _)| name.as_str()), Some("Print"), "{names:?}");
+    for name in ["Properties…", "Custom…", "Match page at 100%", "Reverse pages", "Cancel"] {
+        assert!(names.contains(&name), "{name}: {names:?}");
+    }
+    // Back the same way: from the first option to the last button.
+    h.tab_to(stops[0].0, &stops[0].1);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(h.focus().1, "Print");
+}
+
+/// The arrow keys move the focus through the modes and through each group of options, Custom scale on its own line
+/// included, and Space chooses, as every group of radio buttons here works.
+#[test]
+fn arrows_choose_the_mode_and_the_options() {
+    let mut h = letter_print();
+    h.set("size", json!("shrink"));
+    h.tab_to(Role::RadioButton, "Shrink oversized pages");
+    h.key_press(egui::Key::ArrowDown);
+    h.run_steps(3);
+    assert_eq!((h.chosen(&SCALES), h.focus().1.as_str()), (vec!["Shrink oversized pages"], "Custom scale"));
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.chosen(&SCALES), ["Custom scale"]);
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(2);
+    assert_eq!(h.focus().1, "Size", "the modes are one stop, over the options");
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(3);
+    assert_eq!((h.listed()["handling"].as_str(), h.focus().1.as_str()), (Some("size"), "Poster"));
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    assert_eq!((h.listed()["handling"].as_str(), h.focus().1.as_str()), (Some("poster"), "Poster"));
+}
+
+/// Match page at 100% looks like a link and acts as a button: Tab reaches it, and Enter and Space press it without
+/// printing.
+#[test]
+fn the_match_link_acts_from_the_keyboard() {
+    use pdfcraft_engine::print::SizeMode;
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut h = letter_print();
+        h.set("paper", json!("A5"));
+        assert_eq!(h.state().print_draft.size, SizeMode::Fit);
+        h.tab_to(Role::Button, "Match page at 100%");
+        h.key_press(key);
+        h.run_steps(3);
+        assert!(h.is_open(), "{key:?} does not print");
+        assert_eq!((h.state().print_draft.paper_name().as_str(), h.state().print_draft.size), ("US Letter", SizeMode::Actual), "{key:?}");
+    }
+}
+
+/// What a screen reader is given: every control named by its own caption with its role and state, the sections as
+/// headings, and what changes under the preview read out.
+#[test]
+fn the_print_dialog_names_its_controls_and_says_what_changes() {
+    use egui::accesskit::{Live, Toggled};
+    let mut h = letter_print();
+    for title in ["Print", "Pages to Print", "Page Sizing & Handling"] {
+        h.get_by_role_and_label(Role::Heading, title);
+    }
+    for list in ["Printer", "Two-sided", "Paper", "More options", "Comments & Forms"] {
+        let node = h.get_by_role_and_label(Role::ComboBox, list);
+        assert!(node.accesskit_node().value().is_some_and(|value| !value.is_empty()), "{list} says what is picked");
+    }
+    for (mode, on) in [("Size", true), ("Poster", false), ("Multiple", false), ("Booklet", false), ("Label", false)] {
+        let node = h.get_by_role_and_label(Role::RadioButton, mode);
+        assert_eq!(node.accesskit_node().toggled() == Some(Toggled::True), on, "{mode}");
+    }
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Collate").accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::SpinButton, "Copies");
+    h.get_by_role_and_label(Role::Button, "Properties…");
+    // Whether setting `field` announces a line with `text` in it. An announcement is gone after a frame or two.
+    let mut said = |field: &str, value: serde_json::Value, text: &str| {
+        let (ctx, id) = (h.ctx.clone(), h.id());
+        h.h.state_mut().dialogs.set_json_field(&ctx, id, field, value).unwrap();
+        (0..3).any(|_| {
+            h.run_steps(1);
+            h.query_all_by_role(Role::Status).any(|node| {
+                let node = node.accesskit_node();
+                node.live() != Live::Off && node.label().is_some_and(|said| said.contains(text))
+            })
+        })
+    };
+    assert!(said("size", json!("actual"), "PDF scale: 100.00%"), "the readout is said as it changes");
+    assert!(said("range", json!("9"), "out of range"), "why the job can't print is said");
 }

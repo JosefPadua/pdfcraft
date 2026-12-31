@@ -5,9 +5,9 @@
 //! copies, collate, grayscale, two-sided) live in the dialog's `State`, not in the fields.
 
 use craft::print::ui::PrintSection;
-use craft_ui::buttons::Button;
-use craft_ui::choice::Segmented;
-use craft_ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _, WrapWidth, clicked};
+use craft_ui::buttons::{Button, Link};
+use craft_ui::choice::{Segmented, SegmentedLook};
+use craft_ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _, Sizing, clicked};
 use craft_ui::layout_components::Row;
 use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::{Label, UnitKind};
@@ -49,6 +49,8 @@ const CONTENT: [(Content, &str); 4] = [
 const PER_SHEET: [usize; 5] = [2, 4, 6, 9, 16];
 /// The id of the typed columns by rows grid among the pages-per-sheet choices.
 const CUSTOM_GRID: &str = "custom";
+/// The width of the page range in digits: it stands on the line of its radio button.
+const RANGE_CHARS: u16 = 12;
 
 fn id_of<T: Copy + PartialEq>(table: &[(T, &'static str)], value: T) -> &'static str {
     table.iter().find(|(v, _)| *v == value).map_or("", |(_, id)| id)
@@ -106,12 +108,15 @@ fn unit_kind(unit: Unit) -> UnitKind {
     }
 }
 
-/// A row of push buttons, on as many lines as the column needs; a press files its id as the dialog's action. Each button
-/// is the id, its caption, whether it is enabled and its tooltip.
-fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, Option<Label>)>) -> Param {
+/// One button of a row: its id, caption, whether it is enabled and its tooltip.
+type RowButton = (&'static str, Label, bool, Option<Label>);
+
+/// A row of push buttons in the control column, on as many lines as it needs; a press files its id as the dialog's
+/// action.
+fn button_row(key: &str, label: Label, buttons: Vec<RowButton>) -> Param {
     Param::custom(key, label, move |ui, _, cx| {
         let mut last = None;
-        Row::new().wrap(true).wrap_width(WrapWidth::Room).show(ui, |ui, _| {
+        Row::new().wrap(true).show(ui, |ui, _| {
             for (id, text, enabled, tip) in &buttons {
                 let mut button = Button::new(text.clone()).enabled(*enabled).id_salt(*id);
                 if let Some(tip) = tip {
@@ -126,7 +131,34 @@ fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, 
         });
         last.map_or_else(|| ui.response(), |b| b.response)
     })
-    .full_width()
+    .hide_caption()
+}
+
+/// [`button_row`] for the lesser actions of the row above, drawn as links. They act here and open nothing, so
+/// assistive technology reads them as buttons.
+fn link_row(key: &str, label: Label, buttons: Vec<RowButton>) -> Param {
+    Param::custom(key, label, move |ui, _, cx| {
+        let mut last = None;
+        Row::new().wrap(true).gap(Gap::Section).show(ui, |ui, _| {
+            for (id, text, enabled, tip) in &buttons {
+                let mut link = Link::new(text.clone()).enabled(*enabled).id_salt(*id);
+                if let Some(tip) = tip {
+                    link = link.tooltip(tip.clone());
+                    if !enabled {
+                        link = link.description(tip.as_str());
+                    }
+                }
+                let shown = link.show(ui);
+                ui.ctx().accesskit_node_builder(shown.response.id, |node| node.set_role(egui::accesskit::Role::Button));
+                if clicked(&shown) {
+                    cx.request_action(*id);
+                }
+                last = Some(shown);
+            }
+        });
+        last.map_or_else(|| ui.response(), |b| b.response)
+    })
+    .hide_caption()
 }
 
 /// The Size, Poster, Multiple, Booklet and Label tabs. A press writes the `handling` field, which `draft_from_fields`
@@ -145,7 +177,7 @@ fn handling_tabs(d: &PrintDraft) -> Param {
         let now = fields.text("handling").unwrap_or("size").to_owned();
         let entries: Vec<Entry<String>> =
             tabs.iter().map(|(h, text)| Entry::new(id_of(&HANDLING, *h).to_owned(), text.clone()).enabled(!area || *h == Handling::Size)).collect();
-        let shown = Segmented::new(name.clone(), Bind::given(now.clone()), &entries).show(ui);
+        let shown = Segmented::new(name.clone(), Bind::given(now.clone()), &entries).look(SegmentedLook::Buttons).sizing(Sizing::FillWidth).show(ui);
         if let Some(picked) = shown.value().cloned()
             && picked != now
         {
@@ -166,7 +198,7 @@ pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area:
     }
     sections.push(pages_section(d, sizes.len(), units, has_area));
     sections.push(sizing_section(d));
-    sections.push(PrintSection::new(lbl(tl!("Comments & Forms")), vec![content_row(d)]));
+    sections.push(PrintSection::new(lbl(tl!("Comments & Forms")), vec![content_row(d)]).untitled());
     sections.push(advanced_section(d));
     sections
 }
@@ -219,29 +251,33 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit) -> PrintSect
         paper = paper.disabled_option("detecting", lbl(tl!("The printer's paper sizes are still being read")));
     }
     let browser = d.printer.as_deref() == Some(crate::web_print::BROWSER_PRINTER);
-    let no_page_setup = if d.printer.is_none() {
-        Some(tl!("Save as PDF has no printer settings."))
-    } else {
-        (browser || !spool::HAS_PRINTER_PREFERENCES).then(|| tl!("Page setup dialog is not available on this system."))
-    };
-    let page_setup_tip = no_page_setup.unwrap_or_else(|| {
-        tl!("Selects paper size and orientation from the printer driver. For paper tray, print quality or other driver defaults, use Properties…")
-    });
-    let mut buttons = vec![("custom", lbl(tl!("Custom…")), true, Some(lbl(tl!("Add a paper size of your own to the list"))))];
+    let mut buttons = Vec::new();
+    // Why a button is dimmed. It takes no keyboard focus, so its tooltip alone would leave the reason to the mouse.
+    let mut dimmed = Vec::new();
+    // Only where the system has such a dialog.
+    if spool::HAS_PRINTER_PREFERENCES && !browser {
+        let tip = if d.printer.is_none() {
+            let why = tl!("Save as PDF has no printer settings.");
+            dimmed.push(("note.page_setup", why));
+            why
+        } else {
+            tl!("Selects paper size and orientation from the printer driver. For paper tray, print quality or other driver defaults, use Properties…")
+        };
+        buttons.push(("paper.setup", lbl(tl!("Page Setup…")), d.printer.is_some(), Some(lbl(tip))));
+    }
+    if let Some(source) = sizes.get(d.current_page).copied() {
+        let no_match = d.matching_paper(source).is_none().then(|| tl!("This page isn't the size of any standard or printer paper."));
+        dimmed.extend(no_match.map(|why| ("note.paper_match", why)));
+        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), no_match.is_none(), no_match.map(lbl)));
+    }
     if d.paper_is_custom() {
         buttons.push(("paper.remove", lbl(tl!("Remove")), true, Some(lbl(tl!("Take this paper size off the list")))));
     }
-    buttons.push(("paper.setup", lbl(tl!("Page Setup…")), no_page_setup.is_none(), Some(lbl(page_setup_tip))));
-    let source = sizes.get(d.current_page).copied();
-    let mut no_match = None;
-    if let Some(source) = source {
-        no_match = d.matching_paper(source).is_none().then(|| tl!("This page isn't the size of any standard or printer paper."));
-        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), no_match.is_none(), no_match.map(lbl)));
+    let mut params = vec![paper, custom_button()];
+    if !buttons.is_empty() {
+        params.push(link_row("paper_actions", row_label(tl!("Paper:")), buttons));
     }
-    let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
-    // A dimmed button takes no keyboard focus, so its tooltip alone would leave the reason to the mouse.
-    params.extend(no_page_setup.map(|why| note("note.page_setup", why)));
-    params.extend(no_match.map(|why| note("note.paper_match", why)));
+    params.extend(dimmed.into_iter().map(|(key, why)| Param::read_only_text(key, row_label(tl!("Paper:")), lbl(why)).hide_caption()));
 
     let sides = (0.0, crate::print_paper::MAX_SIDE * units.per_point());
     let kind = unit_kind(units);
@@ -253,13 +289,27 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit) -> PrintSect
     params.push(
         button_row(
             "custom_buttons",
-            Label::default(),
+            row_label(tl!("Paper:")),
             vec![("custom.add", lbl(tl!("Add")), accepted, None), ("custom.cancel", lbl(tl!("Cancel")), true, None)],
         )
         .visible_when("custom_open", true),
     );
 
-    PrintSection::new(lbl(tl!("Paper")), params).untitled()
+    PrintSection::new(lbl(tl!("Paper")), params).untitled().with_previous()
+}
+
+/// Custom…, at the end of the paper row.
+fn custom_button() -> Param {
+    Param::custom("custom_paper", lbl(tl!("Custom…")), |ui, _, cx| {
+        let button = Button::new(lbl(tl!("Custom…"))).tooltip(lbl(tl!("Add a paper size of your own to the list"))).sizing(Sizing::FillWidth);
+        let shown = button.id_salt("custom").show(ui);
+        if clicked(&shown) {
+            cx.request_action("custom");
+        }
+        shown.response
+    })
+    .full_width()
+    .at_row_end()
 }
 
 /// The paper the custom row has typed, when the paper list would take it.
@@ -330,12 +380,15 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
     PrintSection::new(
         lbl(tl!("Pages to Print")),
         vec![
-            radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)),
+            radio("which", lbl(tl!("Pages to Print")), options(&WHICH, which), id_of(&WHICH, d.which)).options_in_row(),
             // Typed text, not a from-to range: it reads page labels ("iii", "1-4"). Always enabled: a disabled
             // field never takes the keyboard, so a range typed there with All chosen was not printed (#7541).
-            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))),
+            Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone()))
+                .hint(lbl(format!("1-{count}")))
+                .field_chars(RANGE_CHARS)
+                .under_option("range"),
             choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset)),
-            check("reverse", lbl(tl!("Reverse pages")), d.reverse),
+            check("reverse", lbl(tl!("Reverse pages")), d.reverse).at_row_end(),
         ],
     )
 }
@@ -351,15 +404,17 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
         ("shrink".to_owned(), lbl(tl!("Shrink oversized pages"))),
         ("custom".to_owned(), row_label(tl!("Custom scale:"))),
     ];
-    params.push(size(radio("size", lbl(tl!("Size")), sizing, print::names::size_mode(d.size))));
+    params.push(size(radio("size", lbl(tl!("Size")), sizing, print::names::size_mode(d.size)).options_in_row()));
     let scale = (*CUSTOM_SCALE.start(), *CUSTOM_SCALE.end());
     params.push(size(
-        number("custom_scale", lbl(tl!("Custom scale")), scale, d.custom_scale, 1.0, 0, UnitKind::Percent).enabled_when("size", "custom"),
+        number("custom_scale", lbl(tl!("Custom scale")), scale, d.custom_scale, 1.0, 0, UnitKind::Percent)
+            .enabled_when("size", "custom")
+            .under_option("custom"),
     ));
 
-    params.push(label(note(
+    params.push(label(Param::content_line(
         "note.label",
-        tl!("Cuts each page to its printed area, turns it upright and fits it to the sheet without stretching. One label per sheet."),
+        lbl(tl!("Cuts each page to its printed area, turns it upright and fits it to the sheet without stretching. One label per sheet.")),
     )));
     params.push(label(check("label_flip", lbl(tl!("Turn upside down (180°)")), d.label_flip)));
 
@@ -388,7 +443,7 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     );
     params.push(multiple(choice("order", row_label(tl!("Page order:")), order, id_of(&ORDER, d.order))));
     params.push(multiple(check("border", lbl(tl!("Print page border")), d.border)));
-    params.push(multiple(check("auto_rotate", lbl(tl!("Auto-rotate pages")), d.auto_rotate)));
+    params.push(multiple(check("auto_rotate", lbl(tl!("Auto-rotate pages")), d.auto_rotate).beside_previous()));
 
     let subset = options(
         &BOOKLET,
@@ -418,6 +473,7 @@ fn sizing_section(d: &PrintDraft) -> PrintSection {
     // A booklet's sheets are always landscape, folded down the middle.
     params.push(
         radio("orientation", row_label(tl!("Orientation:")), orientation, id_of(&ORIENTATION, d.orientation))
+            .options_after_caption()
             .visible_when_in("handling", HANDLING.iter().filter(|(h, _)| *h != Handling::Booklet).map(|(_, id)| *id)),
     );
     PrintSection::new(lbl(tl!("Page Sizing & Handling")), params)
@@ -445,6 +501,7 @@ fn advanced_section(d: &PrintDraft) -> PrintSection {
         ],
     )
     .folded(d.as_image || d.black_only)
+    .with_previous()
 }
 
 /// The values of every row the draft decides.
