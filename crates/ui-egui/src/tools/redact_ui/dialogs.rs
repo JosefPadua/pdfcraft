@@ -52,13 +52,15 @@ fn colour_row(
 
 fn props_rows(ui: &mut Ui, d: &mut RedactPrefs, recent: &RecentColours, request: &mut Option<ColorRequest>) {
     FieldGroup::new(tl!("Redacted area")).show(ui, |ui, _| {
-        let choice = colours::fill_choice(ui, d.fill, FILL_KEY, recent);
-        if let Some(fill) = choice.choice {
-            d.fill = fill;
-        }
-        if choice.request.is_some() {
-            *request = choice.request;
-        }
+        Field::new(tl!("Redacted area fill colour:")).show(ui, |ui, _| {
+            let choice = colours::fill_choice(ui, d.fill, FILL_KEY, recent);
+            if let Some(fill) = choice.choice {
+                d.fill = fill;
+            }
+            if choice.request.is_some() {
+                *request = choice.request;
+            }
+        });
         Checkbox::new(Bind::bound(&mut d.use_overlay)).label(tl!("Use overlay text")).show(ui);
         let on = d.use_overlay;
         RadioGroup::new(tl!("Overlay text source"), Bind::bound(&mut d.use_code)).show(ui, |ui, _| {

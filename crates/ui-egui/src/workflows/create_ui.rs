@@ -98,7 +98,7 @@ fn reduce_dialog(ctx: &egui::Context, quality: ReduceQuality) -> HostedParamDial
             Param::new(QUALITY, tl!("Image quality"), ParamKind::radio(options, Some(quality.name().into()))),
             Param::read_only_text("description", tl!("Image handling"), description),
         ];
-        ParamDialog::new(REDUCE_DIALOG, tl!("Reduce file size…"), params)
+        ParamDialog::new(REDUCE_DIALOG, tl!("Reduce file size"), params)
             .values(Bind::bound(fields))
             .ok_label(tl!("Reduce").into())
             .footer_note(tl!("Higher image quality trades off against smaller file size. A copy is saved only if it is smaller."))

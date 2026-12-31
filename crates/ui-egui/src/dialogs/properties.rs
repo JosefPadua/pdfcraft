@@ -550,12 +550,13 @@ fn font_rows(doc: &Document) -> Vec<PropertyRow> {
             if let Some(e) = &f.encoding {
                 detail.push_str(&format!(" · {e}"));
             }
+            detail.push_str(" · ");
             detail.push_str(if f.subset && f.embedded {
-                " · Embedded subset"
+                tl!("Embedded subset")
             } else if f.embedded {
-                " · Embedded"
+                tl!("Embedded")
             } else {
-                " · Not embedded (substituted)"
+                tl!("Not embedded (substituted)")
             });
             PropertyRow::value(f.name.clone(), detail)
         })

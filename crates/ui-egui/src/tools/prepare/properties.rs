@@ -206,7 +206,7 @@ fn appearance_tab(ui: &mut egui::Ui, d: &mut FieldDraft, recent: &RecentColours,
     let Some(l) = d.look.as_mut() else { return };
     let fonts = entries(&FieldFont::ALL, |f| tl!(f.label()).to_string());
     select_row(ui, "font", tl!("Font:"), &mut l.font, &fonts);
-    FieldGroup::new(tl!("Text Color:")).id_salt("text-colour").show(ui, |ui, _| {
+    Field::new(tl!("Text Color:")).id_salt("text-colour").show(ui, |ui, _| {
         let pick = palette(ui, tl!("Text Color:"), Some(l.text), "field.props.text", recent);
         if let Some(c) = pick.picked {
             l.text = c;
@@ -214,14 +214,14 @@ fn appearance_tab(ui: &mut egui::Ui, d: &mut FieldDraft, recent: &RecentColours,
         park(pending, pick.request);
     });
     Text::new(tl!("Borders and Colors")).show(ui);
-    FieldGroup::new(tl!("Border Color:")).id_salt("border-colour").show(ui, |ui, _| {
+    Field::new(tl!("Border Color:")).id_salt("border-colour").show(ui, |ui, _| {
         let pick = field_choice(ui, l.border, false, "field.props.border", recent);
         if let Some(c) = pick.choice {
             l.border = c;
         }
         park(pending, pick.request);
     });
-    FieldGroup::new(tl!("Fill Color:")).id_salt("fill-colour").show(ui, |ui, _| {
+    Field::new(tl!("Fill Color:")).id_salt("fill-colour").show(ui, |ui, _| {
         let pick = field_choice(ui, l.fill, false, "field.props.fill", recent);
         if let Some(c) = pick.choice {
             l.fill = c;

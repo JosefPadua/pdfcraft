@@ -1,9 +1,10 @@
 //! The JavaScript console and Document JavaScripts dialogs: one open at a time, held in `PdfCraftApp::js_dialog`.
 
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
-use craft::ui::contract::{Bind, CollectionEvent, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, FieldLayout, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::Dialog;
 use craft::ui::display::{Shade, Text};
+use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{List, ListRow};
 use craft::ui::sections::{DialogRole, FooterButton};
@@ -140,7 +141,9 @@ fn document_scripts(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool, d
     ];
     let buttons: Vec<FooterButton> = actions.iter().map(|(_, b)| b.clone()).collect();
     let shown = Dialog::new(tl!("Document JavaScripts")).opened(Bind::bound(&mut *open)).buttons(buttons).show(ui, |ui, _cx| {
-        TextField::new(tl!("Script Name:"), Bind::bound(&mut draft.name)).show(ui);
+        Field::new(tl!("Script Name:")).show(ui, |ui, _| {
+            TextField::new(tl!("Script Name:"), Bind::bound(&mut draft.name)).show(ui);
+        });
         if scripts.is_empty() {
             Text::new(tl!("This document has no document-level scripts.")).shade(Shade::Muted).show(ui);
         } else {
@@ -164,7 +167,9 @@ fn document_scripts(app: &mut PdfCraftApp, ui: &mut egui::Ui, open: &mut bool, d
                 *draft = DocJsDraft { name: name.clone(), script: script.clone() };
             }
         }
-        TextField::new(tl!("Script"), Bind::bound(&mut draft.script)).lines(8).mono().tab_inserts(true).show(ui);
+        Field::new(tl!("Script:")).layout(FieldLayout::Above).show(ui, |ui, _| {
+            TextField::new(tl!("Script:"), Bind::bound(&mut draft.script)).lines(8).mono().tab_inserts(true).show(ui);
+        });
     });
     let name = draft.name.trim().to_string();
     let picked = shown.output.picked.and_then(|at| actions.get(at)).map(|(a, _)| *a);

@@ -384,14 +384,16 @@ fn appearance(ui: &mut egui::Ui, d: &mut LinkDraft, request: &mut Option<ColorRe
             d.style.dashed = l == 1;
             d.style.underline = l == 2;
         }
-        let out = palette(ui, tl!("Color"), Some(d.style.color), "link.colour", recent);
-        // A repeat click on the bound colour changes nothing.
-        if let Some(picked) = out.picked.filter(|c| *c != d.style.color) {
-            d.style.color = picked;
-        }
-        if out.request.is_some() {
-            *request = out.request;
-        }
+        Field::new(tl!("Color")).show(ui, |ui, _| {
+            let out = palette(ui, tl!("Color"), Some(d.style.color), "link.colour", recent);
+            // A repeat click on the bound colour changes nothing.
+            if let Some(picked) = out.picked.filter(|c| *c != d.style.color) {
+                d.style.color = picked;
+            }
+            if out.request.is_some() {
+                *request = out.request;
+            }
+        });
     });
 }
 

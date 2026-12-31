@@ -3,7 +3,7 @@
 use crate::support::AppHarness as _;
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
 /// A one-page file.
@@ -114,4 +114,58 @@ fn page_hover_cursors_stay_off_while_a_dialog_is_open() {
     h.hover_at(field + egui::vec2(1.0, 0.0));
     h.run_steps(2);
     assert_eq!(h.output().platform_output.cursor_icon, egui::CursorIcon::Default, "nothing under the dialog's backdrop can be clicked");
+}
+
+/// Every text painted in the last frame.
+fn painted_texts(h: &Harness<'_, PdfCraftApp>) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(text) => out.push(text.galley.job.text.trim_end_matches(':').to_owned()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.output().shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+/// A name given only to the control reaches screen readers and nobody else: two boxes in a row then look the same.
+#[test]
+fn a_dialog_shows_the_name_of_each_field_it_has() {
+    let mut unnamed = Vec::new();
+    for dialog in [
+        "document-js",
+        "split",
+        "protect",
+        "number-pages",
+        "printer-marks",
+        "convert-colours",
+        "header-footer",
+        "watermark",
+        "sign",
+        "field-properties:name",
+    ] {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1400.0)).build_eframe(|cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+            app
+        });
+        h.run_steps(4);
+        h.set_option("dialog", dialog).unwrap();
+        h.run_steps(4);
+        let texts = painted_texts(&h);
+        for role in [Role::TextInput, Role::MultilineTextInput, Role::PasswordInput, Role::ComboBox, Role::SpinButton] {
+            for field in h.get_by_role(Role::Dialog).query_all_by_role(role) {
+                let name = field.accesskit_node().label().unwrap_or_default();
+                // The text inside a field is a node of its own with no name.
+                if !name.is_empty() && !texts.iter().any(|t| !t.is_empty() && name.starts_with(t.as_str())) {
+                    unnamed.push(format!("{dialog}: {role:?} {name:?}"));
+                }
+            }
+        }
+    }
+    assert!(unnamed.is_empty(), "fields whose name is not on the screen: {unnamed:#?}");
 }
